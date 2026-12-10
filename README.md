@@ -65,3 +65,7 @@ certificate’s SHA-256 fingerprint during pairing, stores it with the local
 configuration, and verifies it on every REST and SSE connection. If the
 certificate changes, Wisp fails closed and asks you to pair again rather than
 sending the Bridge application key to an unverified endpoint.
+
+## License
+
+Wisp is released under the [MIT License](LICENSE).
