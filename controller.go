@@ -28,8 +28,9 @@ type Hub struct {
 	lastError string
 	cfg       *store.Config
 
-	notifyCh chan struct{}
-	OnChange func() // debounced ~150ms, called after state changes
+	notifyCh  chan struct{}
+	refreshCh chan struct{} // coalesced post-write reconcile requests
+	OnChange  func()        // debounced ~150ms, called after state changes
 }
 
 func NewHub(client *hue.Client, cfg *store.Config) *Hub {
@@ -37,18 +38,29 @@ func NewHub(client *hue.Client, cfg *store.Config) *Hub {
 		cfg = &store.Config{}
 	}
 	return &Hub{
-		client:   client,
-		lights:   map[string]hue.Light{},
-		devices:  map[string]hue.Device{},
-		grouped:  map[string]hue.GroupedLight{},
-		cfg:      cfg,
-		notifyCh: make(chan struct{}, 1),
+		client:    client,
+		lights:    map[string]hue.Light{},
+		devices:   map[string]hue.Device{},
+		grouped:   map[string]hue.GroupedLight{},
+		cfg:       cfg,
+		notifyCh:  make(chan struct{}, 1),
+		refreshCh: make(chan struct{}, 1),
 	}
 }
 
 func (h *Hub) notify() {
 	select {
 	case h.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// scheduleRefresh queues a coalesced full re-fetch (consumed by Run).
+// It makes post-write state converge on Bridge truth quickly instead
+// of waiting for the 30s poll, without a fetch per slider tick.
+func (h *Hub) scheduleRefresh() {
+	select {
+	case h.refreshCh <- struct{}{}:
 	default:
 	}
 }
@@ -163,6 +175,33 @@ func (h *Hub) Run(ctx context.Context) {
 					h.OnChange()
 				}
 			}
+		}
+	}()
+
+	// Post-write reconcile: coalesce bursts (e.g. All on/off) into one fetch.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-h.refreshCh:
+			}
+			t := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		drainRefresh:
+			for {
+				select {
+				case <-h.refreshCh:
+				default:
+					break drainRefresh
+				}
+			}
+			_ = h.Refresh()
 		}
 	}()
 
@@ -461,7 +500,10 @@ func (h *Hub) ToggleFavourite(roomID string) {
 
 // --- Control -----------------------------------------------------------
 
-// SetRoom applies a patch to a room's grouped_light (optimistic local update).
+// SetRoom applies a patch to a room's grouped_light. The optimistic
+// local update mirrors the patch onto every light in the room (so
+// per-light UI values move together with the room), and a coalesced
+// re-fetch reconciles with Bridge truth shortly after.
 func (h *Hub) SetRoom(roomID string, patch hue.Patch) error {
 	room, ok := h.RoomByID(roomID)
 	if !ok {
@@ -474,13 +516,21 @@ func (h *Hub) SetRoom(roomID string, patch hue.Patch) error {
 	if err := h.client.SetGroupedLight(gid, patch); err != nil {
 		return err
 	}
+	roomLights := h.RoomLights(room)
 	h.mu.Lock()
 	if g, ok := h.grouped[gid]; ok {
 		applyPatchToGrouped(&g, patch)
 		h.grouped[gid] = g
 	}
+	for _, rl := range roomLights {
+		if cur, ok := h.lights[rl.ID]; ok {
+			applyPatchToLight(&cur, filteredPatchForLight(rl, patch))
+			h.lights[rl.ID] = cur
+		}
+	}
 	h.mu.Unlock()
 	h.notify()
+	h.scheduleRefresh()
 	return nil
 }
 
@@ -496,6 +546,8 @@ func (h *Hub) SetLight(lightID string, patch hue.Patch) error {
 	}
 	h.mu.Unlock()
 	h.notify()
+	// Room (grouped) state is derived by the Bridge: reconcile soon.
+	h.scheduleRefresh()
 	return nil
 }
 
@@ -538,21 +590,43 @@ func (h *Hub) SetAll(on bool) error {
 	return firstErr
 }
 
+// filteredPatchForLight keeps only the parts of a room patch that a
+// given light actually supports (the Bridge likewise ignores the rest).
+func filteredPatchForLight(l hue.Light, p hue.Patch) hue.Patch {
+	var out hue.Patch
+	if p.On != nil {
+		out.On = p.On
+	}
+	if p.Dimming != nil && l.SupportsDimming() {
+		out.Dimming = p.Dimming
+	}
+	if p.ColorTemp != nil && l.SupportsTemp() {
+		out.ColorTemp = p.ColorTemp
+	}
+	if p.Color != nil && l.SupportsColor() {
+		out.Color = p.Color
+	}
+	return out
+}
+
 func applyPatchToGrouped(g *hue.GroupedLight, p hue.Patch) {
 	if p.On != nil {
 		g.On = *p.On
 	}
 	if p.Dimming != nil {
-		g.Dimming = p.Dimming
+		d := *p.Dimming
+		g.Dimming = &d
 	}
 	if p.ColorTemp != nil {
-		if g.ColorTemperature == nil {
-			g.ColorTemperature = &hue.ColorTemperature{}
+		ct := hue.ColorTemperature{Mirek: p.ColorTemp.Mirek}
+		if g.ColorTemperature != nil {
+			ct.MirekSchema = g.ColorTemperature.MirekSchema
 		}
-		g.ColorTemperature.Mirek = p.ColorTemp.Mirek
+		g.ColorTemperature = &ct
 	}
 	if p.Color != nil {
-		g.Color = p.Color
+		c := *p.Color
+		g.Color = &c
 	}
 }
 
@@ -561,16 +635,19 @@ func applyPatchToLight(l *hue.Light, p hue.Patch) {
 		l.On = *p.On
 	}
 	if p.Dimming != nil {
-		l.Dimming = p.Dimming
+		d := *p.Dimming
+		l.Dimming = &d
 	}
 	if p.ColorTemp != nil {
-		if l.ColorTemperature == nil {
-			l.ColorTemperature = &hue.ColorTemperature{}
+		ct := hue.ColorTemperature{Mirek: p.ColorTemp.Mirek}
+		if l.ColorTemperature != nil {
+			ct.MirekSchema = l.ColorTemperature.MirekSchema
 		}
-		l.ColorTemperature.Mirek = p.ColorTemp.Mirek
+		l.ColorTemperature = &ct
 	}
 	if p.Color != nil {
-		l.Color = p.Color
+		c := *p.Color
+		l.Color = &c
 	}
 }
 

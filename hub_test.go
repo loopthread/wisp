@@ -98,3 +98,69 @@ func TestHubApplyEventMergesLight(t *testing.T) {
 		t.Error("dimming should be preserved by partial merge")
 	}
 }
+
+// Regression: a room-level brightness/colour change must move the
+// per-light values too (previously only grouped_light was updated
+// locally, so light rows stayed stale until the next poll).
+func TestSetRoomMirrorsToLightsAndSchedulesRefresh(t *testing.T) {
+	hub, f := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	room := hub.Rooms()[0]
+
+	if err := hub.SetRoom(room.ID, hue.BrightnessPatch(50)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.puts) != 1 || !strings.Contains(f.puts[0], `"brightness":50`) {
+		t.Fatalf("expected grouped brightness PUT, got %v", f.puts)
+	}
+	l, ok := hub.LightByID("light-1")
+	if !ok || l.Dimming == nil || l.Dimming.Brightness != 50 {
+		t.Fatalf("light should mirror room brightness 50, got %+v", l.Dimming)
+	}
+	select {
+	case <-hub.refreshCh:
+	default:
+		t.Error("SetRoom should schedule a reconcile refresh")
+	}
+
+	// On/off mirror too.
+	if err := hub.SetRoom(room.ID, hue.OnPatch(false)); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := hub.LightByID("light-1"); l.On.On {
+		t.Error("light should mirror room off")
+	}
+	<-hub.refreshCh // drain
+
+	// A single-light write also schedules grouped reconcile.
+	if err := hub.SetLight("light-1", hue.OnPatch(true)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-hub.refreshCh:
+	default:
+		t.Error("SetLight should schedule a reconcile refresh")
+	}
+}
+
+func TestFilteredPatchForLightCapabilities(t *testing.T) {
+	patch := hue.BrightnessPatch(42)
+	on := hue.OnPatch(true)
+	patch.On = on.On
+
+	plain := hue.Light{} // on/off only
+	got := filteredPatchForLight(plain, patch)
+	if got.Dimming != nil {
+		t.Error("on/off-only light must not receive dimming")
+	}
+	if got.On == nil || !got.On.On {
+		t.Error("on/off-only light should still receive on/off")
+	}
+
+	dimmable := hue.Light{Dimming: &hue.Dimming{}}
+	if got := filteredPatchForLight(dimmable, patch); got.Dimming == nil || got.Dimming.Brightness != 42 {
+		t.Errorf("dimmable light should receive brightness, got %+v", got.Dimming)
+	}
+}
