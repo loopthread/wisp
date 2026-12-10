@@ -24,7 +24,7 @@ import (
 	"wisp/internal/tray"
 )
 
-var appVersion = "0.1.0" // x-release-please-version
+var appVersion = "1.0.0" // x-release-please-version
 
 var logFilePath string
 
