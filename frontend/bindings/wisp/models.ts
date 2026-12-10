@@ -18,6 +18,11 @@ export interface ColourPresetDTO {
     "Hex": string;
 }
 
+export interface DiscoverResultDTO {
+    "Bridges": DiscoveredDTO[] | null;
+    "Error": string;
+}
+
 export interface DiscoveredDTO {
     "Name": string;
     "Host": string;

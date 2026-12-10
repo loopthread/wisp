@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"wisp/internal/hue"
 	"wisp/internal/store"
@@ -51,7 +54,7 @@ func newTestHub(t *testing.T) (*Hub, *fakeServer) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.handler))
 	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "https://")
-	return NewHub(hue.NewClient(host, "k"), &store.Config{}), f
+	return NewHub(hue.NewClient(host, "k", hue.CertificateFingerprint(srv.Certificate())), &store.Config{}), f
 }
 
 func TestHubRefreshAndToggleRoom(t *testing.T) {
@@ -162,5 +165,147 @@ func TestFilteredPatchForLightCapabilities(t *testing.T) {
 	dimmable := hue.Light{Dimming: &hue.Dimming{}}
 	if got := filteredPatchForLight(dimmable, patch); got.Dimming == nil || got.Dimming.Brightness != 42 {
 		t.Errorf("dimmable light should receive brightness, got %+v", got.Dimming)
+	}
+}
+
+func TestApplyEventDeleteRemovesLight(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	hub.ApplyEvent(hue.EventBatch{Type: "delete", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light"}`),
+	}})
+	if _, ok := hub.LightByID("light-1"); ok {
+		t.Fatal("deleted light is still present")
+	}
+}
+
+func TestSnapshotAndGettersDoNotAliasNestedState(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	light, _ := hub.LightByID("light-1")
+	light.Dimming.Brightness = 1
+	again, _ := hub.LightByID("light-1")
+	if again.Dimming.Brightness != 80 {
+		t.Fatalf("getter exposed internal state: %+v", again.Dimming)
+	}
+
+	snapshot := hub.Snapshot()
+	copied := snapshot.Lights["light-1"]
+	copied.Dimming.Brightness = 2
+	again, _ = hub.LightByID("light-1")
+	if again.Dimming.Brightness != 80 {
+		t.Fatalf("snapshot exposed internal state: %+v", again.Dimming)
+	}
+}
+
+func TestFallbackRoomBrightnessUsesAverage(t *testing.T) {
+	hub := NewHub(nil, &store.Config{})
+	hub.rooms = []hue.Room{{
+		ID: "room-1",
+		Children: []hue.ResourceRef{
+			{RID: "light-1", RType: "light"},
+			{RID: "light-2", RType: "light"},
+		},
+	}}
+	hub.lights = map[string]hue.Light{
+		"light-1": {ID: "light-1", Dimming: &hue.Dimming{Brightness: 50}},
+		"light-2": {ID: "light-2", Dimming: &hue.Dimming{Brightness: 30}},
+	}
+	state := hub.StateOf(hub.rooms[0])
+	if !state.HasBrightness || state.Brightness != 40 {
+		t.Fatalf("fallback brightness = %+v, want average 40", state)
+	}
+}
+
+func TestRefreshReplaysEventsReceivedDuringFetch(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/room"):
+			once.Do(func() { close(started) })
+			<-release
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{"id":"room-1","type":"room","children":[{"rid":"light-1","rtype":"light"}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{"id":"light-1","type":"light","on":{"on":true},"dimming":{"brightness":80}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/grouped_light"), strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	hub := NewHub(hue.NewClient(strings.TrimPrefix(server.URL, "https://"), "k", hue.CertificateFingerprint(server.Certificate())), &store.Config{})
+	done := make(chan error, 1)
+	go func() { done <- hub.Refresh() }()
+	<-started
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light","on":{"on":false}}`),
+	}})
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	light, _ := hub.LightByID("light-1")
+	if light.On.On {
+		t.Fatal("event received during refresh was overwritten by the snapshot")
+	}
+	if light.Dimming == nil || light.Dimming.Brightness != 80 {
+		t.Fatalf("event merge lost snapshot fields: %+v", light)
+	}
+}
+
+func TestSetAllFansOutRoomWithoutGroupedLight(t *testing.T) {
+	var putPath string
+	var putBody string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			putPath = r.URL.Path
+			body, _ := io.ReadAll(r.Body)
+			putBody = string(body)
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/room"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{"id":"room-1","type":"room","children":[{"rid":"light-1","rtype":"light"}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{"id":"light-1","type":"light","on":{"on":true}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/grouped_light"), strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	hub := NewHub(hue.NewClient(strings.TrimPrefix(server.URL, "https://"), "k", hue.CertificateFingerprint(server.Certificate())), &store.Config{})
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.SetAll(false); err != nil {
+		t.Fatal(err)
+	}
+	if putPath != "/clip/v2/resource/light/light-1" || !strings.Contains(putBody, `"on":false`) {
+		t.Fatalf("SetAll did not fan out: %s %s", putPath, putBody)
+	}
+}
+
+func TestRunReturnsWhenCancelled(t *testing.T) {
+	hub, _ := newTestHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		hub.Run(ctx)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Hub.Run did not return after cancellation")
 	}
 }

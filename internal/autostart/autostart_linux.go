@@ -32,7 +32,13 @@ func platformEnable(exe string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	quoted := "\"" + strings.ReplaceAll(exe, "\"", "\\\"") + "\""
+	quoted := "\"" + strings.NewReplacer(
+		"\\", "\\\\",
+		"\"", "\\\"",
+		"`", "\\`",
+		"$", "\\$",
+		"%", "%%",
+	).Replace(exe) + "\""
 	content := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=Wisp

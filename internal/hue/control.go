@@ -2,6 +2,7 @@ package hue
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,17 +41,17 @@ type GroupedLight struct {
 }
 
 // ListGroupedLights returns all grouped_light resources (room states).
-func (c *Client) ListGroupedLights() ([]GroupedLight, error) {
-	return getList[GroupedLight](c, "/clip/v2/resource/grouped_light")
+func (c *Client) ListGroupedLights(ctx context.Context) ([]GroupedLight, error) {
+	return getList[GroupedLight](ctx, c, "/clip/v2/resource/grouped_light")
 }
 
-func (c *Client) put(path string, patch Patch) error {
+func (c *Client) put(ctx context.Context, path string, patch Patch) error {
 	payload, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
 	url := "https://" + c.host + path
-	req, err := http.NewRequest(http.MethodPut, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -81,11 +82,11 @@ func (c *Client) put(path string, patch Patch) error {
 }
 
 // SetGroupedLight applies a patch to a room (its grouped_light).
-func (c *Client) SetGroupedLight(id string, patch Patch) error {
-	return c.put("/clip/v2/resource/grouped_light/"+id, patch)
+func (c *Client) SetGroupedLight(ctx context.Context, id string, patch Patch) error {
+	return c.put(ctx, "/clip/v2/resource/grouped_light/"+id, patch)
 }
 
 // SetLight applies a patch to an individual light.
-func (c *Client) SetLight(id string, patch Patch) error {
-	return c.put("/clip/v2/resource/light/"+id, patch)
+func (c *Client) SetLight(ctx context.Context, id string, patch Patch) error {
+	return c.put(ctx, "/clip/v2/resource/light/"+id, patch)
 }

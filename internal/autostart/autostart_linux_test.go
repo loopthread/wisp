@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+func TestLinuxAutostartEscapesDesktopFieldCodes(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := platformEnable("/tmp/wisp %20"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := autostartFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `Exec="/tmp/wisp %%20"`) {
+		t.Fatalf("desktop Exec was not escaped:\n%s", data)
+	}
+}
+
 func TestLinuxAutostartRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 

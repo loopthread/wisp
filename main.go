@@ -6,7 +6,7 @@ package main
 
 import (
 	"context"
-	"embed"
+	"fmt"
 	"image/color"
 	"io"
 	"log"
@@ -23,9 +23,6 @@ import (
 	"wisp/internal/store"
 	"wisp/internal/tray"
 )
-
-//go:embed all:frontend/dist
-var assets embed.FS
 
 // x-release-please-version (release-please keeps this in sync with the tag)
 var appVersion = "0.1.0"
@@ -58,13 +55,14 @@ type runtime struct {
 	tray    *application.SystemTray
 	service *WispService
 
-	mu        sync.Mutex
-	hub       *Hub
-	cancel    context.CancelFunc
-	lastCol   color.RGBA
-	lastBri   float64
-	hasLast   bool
-	flickerOn bool
+	mu         sync.Mutex
+	hub        *Hub
+	cancel     context.CancelFunc
+	generation uint64
+	lastCol    color.RGBA
+	lastBri    float64
+	hasLast    bool
+	flickerOn  bool
 }
 
 func (r *runtime) actions() trayActions {
@@ -75,59 +73,82 @@ func (r *runtime) actions() trayActions {
 }
 
 // bootstrap starts (or restarts) live control for a paired Bridge.
-func (r *runtime) bootstrap(host, bridgeID string) {
-	key := os.Getenv("WISP_HUE_KEY")
-	if key == "" {
-		k, err := store.LoadKey(bridgeID)
-		if err != nil {
-			log.Printf("wisp: bootstrap: load key: %v", err)
-			return
-		}
-		key = k
+func (r *runtime) bootstrap(host, bridgeID, fingerprint string) error {
+	if fingerprint == "" {
+		return fmt.Errorf("bridge certificate pin is missing; pair again")
 	}
-	cfg, _ := store.LoadConfig()
 
-	r.mu.Lock()
-	if r.cancel != nil {
-		r.cancel()
-	}
-	hub := NewHub(hue.NewClient(host, key), cfg)
-	ctx, cancel := context.WithCancel(context.Background())
-	r.hub = hub
-	r.cancel = cancel
-	r.mu.Unlock()
-
-	hub.OnChange = func() { r.refreshTray() }
-	r.service.setHub(hub)
-	go hub.Run(ctx)
-	r.refreshTray()
-	log.Printf("wisp: live control bootstrapped for %s", host)
-}
-
-// teardown stops live control (bridge forgotten).
-func (r *runtime) teardown() {
 	r.mu.Lock()
 	if r.cancel != nil {
 		r.cancel()
 		r.cancel = nil
 	}
+	if r.hub != nil {
+		r.hub.client.CloseIdleConnections()
+	}
 	r.hub = nil
+	r.generation++
+	generation := r.generation
+	r.tray.SetMenu(buildUnpairedMenu(r.app, r.actions()))
+	r.tray.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
 	r.mu.Unlock()
+	r.service.setHub(nil)
+	r.service.setBridgeIdentity("", "")
+
+	key := os.Getenv("WISP_HUE_KEY")
+	if key == "" {
+		loaded, err := store.LoadKey(bridgeID)
+		if err != nil {
+			return fmt.Errorf("load bridge key: %w", err)
+		}
+		key = loaded
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("load bridge config: %w", err)
+	}
+
+	hub := NewHub(hue.NewClient(host, key, fingerprint), cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	hub.OnChange = func() { r.refreshTrayFor(generation, hub) }
+
+	r.mu.Lock()
+	r.hub = hub
+	r.cancel = cancel
+	r.mu.Unlock()
+	r.service.setHub(hub)
+	r.service.setBridgeIdentity(host, bridgeID)
+	go hub.Run(ctx)
+	r.refreshTrayFor(generation, hub)
+	log.Printf("wisp: live control bootstrapped for %s", host)
+	return nil
+}
+
+// teardown stops live control (bridge forgotten).
+func (r *runtime) teardown() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.generation++
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+	if r.hub != nil {
+		r.hub.client.CloseIdleConnections()
+	}
+	r.hub = nil
+	r.hasLast = false
 	r.tray.SetMenu(buildUnpairedMenu(r.app, r.actions()))
 	r.tray.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
 }
 
-// refreshTray rebuilds the tray menu + icon from hub state.
-func (r *runtime) refreshTray() {
-	r.mu.Lock()
-	hub := r.hub
-	r.mu.Unlock()
+// refreshTrayFor rebuilds the tray only if generation still owns the runtime.
+func (r *runtime) refreshTrayFor(generation uint64, hub *Hub) {
 	if hub == nil {
 		return
 	}
-	r.tray.SetMenu(buildTrayMenu(r.app, hub, r.actions()))
+	menu := buildTrayMenu(r.app, hub, r.actions())
 
-	// Icon from the default room's average state.
 	col, bri, anyOn := paleOff, 0.12, false
 	if def, ok := hub.DefaultRoom(); ok {
 		col, bri, anyOn = hue.AverageLights(hub.RoomLights(def))
@@ -135,10 +156,16 @@ func (r *runtime) refreshTray() {
 	if !anyOn {
 		col, bri = paleOff, 0.12
 	}
+	icon := tray.RenderOrb(64, col, bri)
+
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if generation != r.generation || r.hub != hub {
+		return
+	}
 	r.lastCol, r.lastBri, r.hasLast = col, bri, true
-	r.mu.Unlock()
-	r.tray.SetIcon(tray.RenderOrb(64, col, bri))
+	r.tray.SetMenu(menu)
+	r.tray.SetIcon(icon)
 }
 
 // flickerLoop swaps icon brightness while disconnected.
@@ -148,20 +175,19 @@ func (r *runtime) flickerLoop() {
 	for range ticker.C {
 		r.mu.Lock()
 		hub := r.hub
+		generation := r.generation
 		hasLast, col, bri := r.hasLast, r.lastCol, r.lastBri
-		r.mu.Unlock()
-		if hub == nil || hub.Connected() || !hasLast {
+		if hub == nil || generation != r.generation || hub.Connected() || !hasLast {
+			r.mu.Unlock()
 			continue
 		}
-		r.mu.Lock()
 		r.flickerOn = !r.flickerOn
 		phase := r.flickerOn
-		r.mu.Unlock()
-		b := bri
 		if phase {
-			b = 0.12
+			bri = 0.12
 		}
-		r.tray.SetIcon(tray.RenderOrb(64, col, b))
+		r.tray.SetIcon(tray.RenderOrb(64, col, bri))
+		r.mu.Unlock()
 	}
 }
 
@@ -225,7 +251,7 @@ func main() {
 	t.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
 
 	r := &runtime{app: app, window: window, tray: t, service: service}
-	service.OnPaired = func(host, bridgeID string) { r.bootstrap(host, bridgeID) }
+	service.OnPaired = func(host, bridgeID, fingerprint string) error { return r.bootstrap(host, bridgeID, fingerprint) }
 	service.OnForgotten = func() { r.teardown() }
 
 	t.SetMenu(buildUnpairedMenu(app, r.actions()))
@@ -235,8 +261,11 @@ func main() {
 	t.AttachWindow(window).WindowOffset(5)
 	t.OnRightClick(func() { t.ShowMenu() })
 
-	if host, bridgeID, _, configured := bridgeTarget(); configured {
-		r.bootstrap(host, bridgeID)
+	if host, bridgeID, _, fingerprint, configured := bridgeTarget(); configured {
+		service.setBridgeIdentity(host, bridgeID)
+		if err := r.bootstrap(host, bridgeID, fingerprint); err != nil {
+			log.Printf("wisp: bootstrap failed: %v", err)
+		}
 	} else {
 		log.Printf("wisp: not paired yet (open Wisp to set up)")
 	}

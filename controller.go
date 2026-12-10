@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"sync"
@@ -18,19 +20,26 @@ import (
 type Hub struct {
 	client *hue.Client
 
-	mu        sync.RWMutex
-	rooms     []hue.Room
-	lights    map[string]hue.Light
-	devices   map[string]hue.Device
-	grouped   map[string]hue.GroupedLight
-	connected bool
-	refreshed bool
-	lastError string
-	cfg       *store.Config
+	mu              sync.RWMutex
+	rooms           []hue.Room
+	lights          map[string]hue.Light
+	devices         map[string]hue.Device
+	grouped         map[string]hue.GroupedLight
+	reachable       bool
+	streamConnected bool
+	refreshed       bool
+	refreshing      bool
+	pendingEvents   []hue.EventBatch
+	lastError       string
+	cfg             *store.Config
+	ctx             context.Context
 
 	notifyCh  chan struct{}
 	refreshCh chan struct{} // coalesced post-write reconcile requests
 	OnChange  func()        // debounced ~150ms, called after state changes
+
+	refreshMu sync.Mutex
+	controlMu sync.Mutex
 }
 
 func NewHub(client *hue.Client, cfg *store.Config) *Hub {
@@ -42,7 +51,7 @@ func NewHub(client *hue.Client, cfg *store.Config) *Hub {
 		lights:    map[string]hue.Light{},
 		devices:   map[string]hue.Device{},
 		grouped:   map[string]hue.GroupedLight{},
-		cfg:       cfg,
+		cfg:       cfg.Clone(),
 		notifyCh:  make(chan struct{}, 1),
 		refreshCh: make(chan struct{}, 1),
 	}
@@ -56,8 +65,6 @@ func (h *Hub) notify() {
 }
 
 // scheduleRefresh queues a coalesced full re-fetch (consumed by Run).
-// It makes post-write state converge on Bridge truth quickly instead
-// of waiting for the 30s poll, without a fetch per slider tick.
 func (h *Hub) scheduleRefresh() {
 	select {
 	case h.refreshCh <- struct{}{}:
@@ -65,14 +72,37 @@ func (h *Hub) scheduleRefresh() {
 	}
 }
 
-func (h *Hub) setConnected(v bool) {
+func (h *Hub) context() context.Context {
+	h.mu.RLock()
+	ctx := h.ctx
+	h.mu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (h *Hub) setStreamConnected(v bool) {
 	h.mu.Lock()
-	changed := h.connected != v
-	h.connected = v
+	changed := h.streamConnected != v
+	h.streamConnected = v
+	if v {
+		h.lastError = ""
+	}
 	h.mu.Unlock()
 	if changed {
 		h.notify()
 	}
+}
+
+func (h *Hub) setLastError(err error) {
+	if err == nil {
+		return
+	}
+	h.mu.Lock()
+	h.lastError = err.Error()
+	h.mu.Unlock()
+	h.notify()
 }
 
 func (h *Hub) LastError() string {
@@ -81,87 +111,111 @@ func (h *Hub) LastError() string {
 	return h.lastError
 }
 
+// Connected reports whether both Bridge REST and the live event stream are healthy.
 func (h *Hub) Connected() bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.connected
+	return h.reachable && h.streamConnected
 }
 
-// Refresh fetches rooms, lights and grouped-light state from the Bridge.
+// Refresh fetches a complete Bridge snapshot. Full refreshes are serialized,
+// and events received while a fetch is in flight are replayed onto the new snapshot.
 func (h *Hub) Refresh() error {
-	fail := func(err error) error {
-		h.mu.Lock()
-		h.lastError = err.Error()
-		h.mu.Unlock()
-		h.setConnected(false)
-		return err
-	}
-	rooms, err := h.client.ListRooms()
-	if err != nil {
-		return fail(err)
-	}
-	lights, err := h.client.ListLights()
-	if err != nil {
-		return fail(err)
-	}
-	grouped, err := h.client.ListGroupedLights()
-	if err != nil {
-		return fail(err)
-	}
-	devices, err := h.client.ListDevices()
-	if err != nil {
-		return fail(err)
-	}
+	h.refreshMu.Lock()
+	defer h.refreshMu.Unlock()
+
 	h.mu.Lock()
-	h.rooms = rooms
-	h.lights = make(map[string]hue.Light, len(lights))
-	for _, l := range lights {
-		h.lights[l.ID] = l
-	}
-	h.devices = make(map[string]hue.Device, len(devices))
-	for _, d := range devices {
-		h.devices[d.ID] = d
-	}
-	h.grouped = make(map[string]hue.GroupedLight, len(grouped))
-	for _, g := range grouped {
-		h.grouped[g.ID] = g
-	}
-	h.connected = true
-	h.refreshed = true
-	h.lastError = ""
+	h.refreshing = true
+	h.pendingEvents = nil
 	h.mu.Unlock()
-	h.notify()
-	return nil
-}
 
-// EnsureRefreshed performs a synchronous refresh if none has happened yet.
-func (h *Hub) EnsureRefreshed() {
-	h.mu.RLock()
-	done := h.refreshed
-	h.mu.RUnlock()
-	if !done {
-		_ = h.Refresh()
+	ctx, cancel := context.WithTimeout(h.context(), 45*time.Second)
+	defer cancel()
+
+	rooms, roomsErr := h.client.ListRooms(ctx)
+	lights, lightsErr := h.client.ListLights(ctx)
+	grouped, groupedErr := h.client.ListGroupedLights(ctx)
+	devices, devicesErr := h.client.ListDevices(ctx)
+	fetchErr := errors.Join(roomsErr, lightsErr, groupedErr, devicesErr)
+
+	h.mu.Lock()
+	if fetchErr == nil {
+		h.rooms = cloneRooms(rooms)
+		h.lights = make(map[string]hue.Light, len(lights))
+		for _, light := range lights {
+			h.lights[light.ID] = cloneLight(light)
+		}
+		h.devices = make(map[string]hue.Device, len(devices))
+		for _, device := range devices {
+			h.devices[device.ID] = cloneDevice(device)
+		}
+		h.grouped = make(map[string]hue.GroupedLight, len(grouped))
+		for _, group := range grouped {
+			h.grouped[group.ID] = cloneGroupedLight(group)
+		}
+		h.reachable = true
+		h.refreshed = true
+		h.lastError = ""
+	} else {
+		h.reachable = false
+		h.lastError = fetchErr.Error()
 	}
+	h.refreshing = false
+	changed := false
+	for _, batch := range h.pendingEvents {
+		changed = h.applyEventLocked(batch) || changed
+	}
+	h.pendingEvents = nil
+	h.mu.Unlock()
+
+	if changed || fetchErr == nil {
+		h.notify()
+	}
+	return fetchErr
 }
 
-// Run drives the sync engine until ctx is cancelled: initial refresh,
-// debounced change notifications, 30s poll, SSE stream with reconnect.
+// Run drives the sync engine until ctx is cancelled.
 func (h *Hub) Run(ctx context.Context) {
+	h.mu.Lock()
+	h.ctx = ctx
+	h.mu.Unlock()
+
 	log.Printf("wisp: hub starting")
-	_ = h.Refresh()
+	var wg sync.WaitGroup
+	wg.Add(5)
 
 	go func() {
+		defer wg.Done()
+		_ = h.Refresh()
+	}()
+
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = h.Refresh()
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-h.notifyCh:
-				t := time.NewTimer(150 * time.Millisecond)
+				timer := time.NewTimer(150 * time.Millisecond)
 				select {
 				case <-ctx.Done():
-					t.Stop()
+					timer.Stop()
 					return
-				case <-t.C:
+				case <-timer.C:
 				}
 			drain:
 				for {
@@ -178,20 +232,20 @@ func (h *Hub) Run(ctx context.Context) {
 		}
 	}()
 
-	// Post-write reconcile: coalesce bursts (e.g. All on/off) into one fetch.
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-h.refreshCh:
 			}
-			t := time.NewTimer(250 * time.Millisecond)
+			timer := time.NewTimer(250 * time.Millisecond)
 			select {
 			case <-ctx.Done():
-				t.Stop()
+				timer.Stop()
 				return
-			case <-t.C:
+			case <-timer.C:
 			}
 		drainRefresh:
 			for {
@@ -206,75 +260,110 @@ func (h *Hub) Run(ctx context.Context) {
 	}()
 
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
+		defer wg.Done()
+		backoff := time.Second
 		for {
+			started := time.Now()
+			err := h.client.StreamEvents(ctx, h.ApplyEvent, func() {
+				h.setStreamConnected(true)
+				h.scheduleRefresh()
+			})
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				_ = h.Refresh()
+			default:
+			}
+			h.setStreamConnected(false)
+			if err != nil {
+				log.Printf("wisp: event stream ended: %v (reconnecting in %s)", err, backoff)
+				h.setLastError(err)
+			}
+			if time.Since(started) > time.Minute {
+				backoff = time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
 			}
 		}
 	}()
 
-	backoff := time.Second
-	for {
-		started := time.Now()
-		err := h.client.StreamEvents(ctx, h.ApplyEvent)
-		select {
-		case <-ctx.Done():
-			log.Printf("wisp: hub stopped")
-			return
-		default:
-		}
-		h.setConnected(false)
-		if err != nil {
-			log.Printf("wisp: event stream ended: %v (reconnecting in %s)", err, backoff)
-		}
-		if time.Since(started) > time.Minute {
-			backoff = time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > 30*time.Second {
-			backoff = 30 * time.Second
-		}
-		// Reconcile after (re)connect: the stream only buffers briefly.
-		_ = h.Refresh()
-	}
+	<-ctx.Done()
+	wg.Wait()
+	h.setStreamConnected(false)
+	log.Printf("wisp: hub stopped")
 }
 
 // ApplyEvent merges one SSE batch into local state.
 func (h *Hub) ApplyEvent(batch hue.EventBatch) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	if h.refreshing || !h.refreshed {
+		h.pendingEvents = append(h.pendingEvents, batch)
+		h.mu.Unlock()
+		return
+	}
+	changed := h.applyEventLocked(batch)
+	h.mu.Unlock()
+	if changed {
+		h.notify()
+	}
+}
+
+func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 	changed := false
+	needsRefresh := false
 	for _, raw := range batch.Data {
 		var head struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(raw, &head) != nil {
+		if json.Unmarshal(raw, &head) != nil || head.ID == "" {
 			continue
 		}
+		if batch.Type == "delete" {
+			switch head.Type {
+			case "light":
+				if _, ok := h.lights[head.ID]; ok {
+					changed = true
+				}
+				delete(h.lights, head.ID)
+			case "grouped_light":
+				if _, ok := h.grouped[head.ID]; ok {
+					changed = true
+				}
+				delete(h.grouped, head.ID)
+			case "device":
+				if _, ok := h.devices[head.ID]; ok {
+					changed = true
+				}
+				delete(h.devices, head.ID)
+				needsRefresh = true
+			case "room":
+				for i, room := range h.rooms {
+					if room.ID == head.ID {
+						h.rooms = append(h.rooms[:i], h.rooms[i+1:]...)
+						changed = true
+						break
+					}
+				}
+				needsRefresh = true
+			}
+			continue
+		}
+
 		switch head.Type {
 		case "light":
 			cur, ok := h.lights[head.ID]
 			if !ok {
-				var l hue.Light
-				if json.Unmarshal(raw, &l) == nil {
-					h.lights[head.ID] = l
-					changed = true
-				}
-				continue
+				cur = hue.Light{}
+			} else {
+				cur = cloneLight(cur)
 			}
-			// Unmarshal onto the copy: fields present in the event
-			// overwrite, absent fields are preserved (partial update).
 			if json.Unmarshal(raw, &cur) == nil {
 				h.lights[head.ID] = cur
 				changed = true
@@ -282,35 +371,98 @@ func (h *Hub) ApplyEvent(batch hue.EventBatch) {
 		case "grouped_light":
 			cur, ok := h.grouped[head.ID]
 			if !ok {
-				var g hue.GroupedLight
-				if json.Unmarshal(raw, &g) == nil {
-					h.grouped[head.ID] = g
-					changed = true
-				}
-				continue
+				cur = hue.GroupedLight{}
+			} else {
+				cur = cloneGroupedLight(cur)
 			}
 			if json.Unmarshal(raw, &cur) == nil {
 				h.grouped[head.ID] = cur
 				changed = true
 			}
+		case "device":
+			cur, ok := h.devices[head.ID]
+			if !ok {
+				cur = hue.Device{}
+			} else {
+				cur = cloneDevice(cur)
+			}
+			if json.Unmarshal(raw, &cur) == nil {
+				h.devices[head.ID] = cur
+				changed = true
+				needsRefresh = true
+			}
+		case "room":
+			index := -1
+			for i, room := range h.rooms {
+				if room.ID == head.ID {
+					index = i
+					break
+				}
+			}
+			cur := hue.Room{}
+			if index >= 0 {
+				cur = cloneRoom(h.rooms[index])
+			}
+			if json.Unmarshal(raw, &cur) == nil {
+				if index >= 0 {
+					h.rooms[index] = cur
+				} else {
+					h.rooms = append(h.rooms, cur)
+				}
+				changed = true
+				needsRefresh = true
+			}
 		}
 	}
-	if changed {
-		// notify() is non-blocking; safe under lock.
-		select {
-		case h.notifyCh <- struct{}{}:
-		default:
-		}
+	if needsRefresh {
+		h.scheduleRefresh()
 	}
+	return changed
 }
 
 // --- Snapshots ---------------------------------------------------------
 
+type HubSnapshot struct {
+	Rooms            []hue.Room
+	Lights           map[string]hue.Light
+	Devices          map[string]hue.Device
+	Grouped          map[string]hue.GroupedLight
+	Connected        bool
+	LastError        string
+	DefaultRoomID    string
+	FavouriteRoomIDs []string
+}
+
+// Snapshot returns a coherent deep copy of all state under one lock.
+func (h *Hub) Snapshot() HubSnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	snapshot := HubSnapshot{
+		Rooms:            cloneRooms(h.rooms),
+		Lights:           make(map[string]hue.Light, len(h.lights)),
+		Devices:          make(map[string]hue.Device, len(h.devices)),
+		Grouped:          make(map[string]hue.GroupedLight, len(h.grouped)),
+		Connected:        h.reachable && h.streamConnected,
+		LastError:        h.lastError,
+		DefaultRoomID:    h.cfg.DefaultRoomID,
+		FavouriteRoomIDs: append([]string(nil), h.cfg.FavouriteRoomIDs...),
+	}
+	for id, light := range h.lights {
+		snapshot.Lights[id] = cloneLight(light)
+	}
+	for id, device := range h.devices {
+		snapshot.Devices[id] = cloneDevice(device)
+	}
+	for id, group := range h.grouped {
+		snapshot.Grouped[id] = cloneGroupedLight(group)
+	}
+	return snapshot
+}
+
 func (h *Hub) Rooms() []hue.Room {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]hue.Room, len(h.rooms))
-	copy(out, h.rooms)
+	out := cloneRooms(h.rooms)
 	sort.Slice(out, func(i, j int) bool { return out[i].Metadata.Name < out[j].Metadata.Name })
 	return out
 }
@@ -319,8 +471,8 @@ func (h *Hub) Lights() []hue.Light {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	out := make([]hue.Light, 0, len(h.lights))
-	for _, l := range h.lights {
-		out = append(out, l)
+	for _, light := range h.lights {
+		out = append(out, cloneLight(light))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Metadata.Name < out[j].Metadata.Name })
 	return out
@@ -329,9 +481,9 @@ func (h *Hub) Lights() []hue.Light {
 func (h *Hub) RoomByID(id string) (hue.Room, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for _, r := range h.rooms {
-		if r.ID == id {
-			return r, true
+	for _, room := range h.rooms {
+		if room.ID == id {
+			return cloneRoom(room), true
 		}
 	}
 	return hue.Room{}, false
@@ -340,37 +492,71 @@ func (h *Hub) RoomByID(id string) (hue.Room, bool) {
 func (h *Hub) LightByID(id string) (hue.Light, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	l, ok := h.lights[id]
-	return l, ok
+	light, ok := h.lights[id]
+	return cloneLight(light), ok
 }
 
 // RoomLights returns the light resources belonging to a room.
-// CLIP v2 room children are devices (verified live); resolve each
-// device to its light service. Direct light children are also handled.
 func (h *Hub) RoomLights(room hue.Room) []hue.Light {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	out := h.roomLightsLocked(room)
+	for i := range out {
+		out[i] = cloneLight(out[i])
+	}
+	return out
+}
+
+func (h *Hub) roomLightsLocked(room hue.Room) []hue.Light {
 	var out []hue.Light
 	seen := map[string]bool{}
 	add := func(lightID string) {
 		if seen[lightID] {
 			return
 		}
-		if l, ok := h.lights[lightID]; ok {
+		if light, ok := h.lights[lightID]; ok {
 			seen[lightID] = true
-			out = append(out, l)
+			out = append(out, light)
 		}
 	}
-	for _, c := range room.Children {
-		switch c.RType {
+	for _, child := range room.Children {
+		switch child.RType {
 		case "light":
-			add(c.RID)
+			add(child.RID)
 		case "device":
-			if dev, ok := h.devices[c.RID]; ok {
-				for _, svc := range dev.Services {
-					if svc.RType == "light" {
-						add(svc.RID)
+			if device, ok := h.devices[child.RID]; ok {
+				for _, service := range device.Services {
+					if service.RType == "light" {
+						add(service.RID)
 					}
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Metadata.Name < out[j].Metadata.Name })
+	return out
+}
+
+func snapshotRoomLights(snapshot HubSnapshot, room hue.Room) []hue.Light {
+	var out []hue.Light
+	seen := map[string]bool{}
+	add := func(id string) {
+		if seen[id] {
+			return
+		}
+		if light, ok := snapshot.Lights[id]; ok {
+			seen[id] = true
+			out = append(out, light)
+		}
+	}
+	for _, child := range room.Children {
+		switch child.RType {
+		case "light":
+			add(child.RID)
+		case "device":
+			for _, service := range snapshot.Devices[child.RID].Services {
+				if service.RType == "light" {
+					add(service.RID)
 				}
 			}
 		}
@@ -389,71 +575,75 @@ type RoomState struct {
 	Color         *hue.Color
 }
 
-// StateOf resolves a room's grouped_light state, falling back to
-// deriving it from its lights when grouped state is unavailable.
+// StateOf resolves a room's grouped_light state, falling back to deriving it from its lights.
 func (h *Hub) StateOf(room hue.Room) RoomState {
-	h.mu.RLock()
-	g, ok := h.grouped[room.GroupedLightID()]
-	h.mu.RUnlock()
-	if ok {
-		st := RoomState{On: g.On.On, Color: g.Color}
-		if g.Dimming != nil {
-			st.HasBrightness = true
-			st.Brightness = g.Dimming.Brightness
-		}
-		if g.ColorTemperature != nil && g.ColorTemperature.Mirek > 0 {
-			st.HasTemp = true
-			st.Mirek = g.ColorTemperature.Mirek
-		}
-		// Fill any gaps (e.g. mirek=0 in colour mode) from the lights.
-		for _, l := range h.RoomLights(room) {
-			if !st.HasBrightness && l.Dimming != nil {
-				st.HasBrightness = true
-				st.Brightness = l.Dimming.Brightness
-			}
-			if !st.HasTemp && l.ColorTemperature != nil && l.ColorTemperature.Mirek > 0 {
-				st.HasTemp = true
-				st.Mirek = l.ColorTemperature.Mirek
-			}
-			if st.Color == nil && l.Color != nil {
-				st.Color = l.Color
-			}
-		}
-		return st
-	}
-	st := RoomState{}
-	for _, l := range h.RoomLights(room) {
-		if l.On.On {
-			st.On = true
-		}
-		if l.Dimming != nil {
-			st.HasBrightness = true
-			st.Brightness += l.Dimming.Brightness
-		}
-		if st.Mirek == 0 && l.ColorTemperature != nil {
-			st.HasTemp = true
-			st.Mirek = l.ColorTemperature.Mirek
-		}
-		if st.Color == nil && l.Color != nil {
-			st.Color = l.Color
-		}
-	}
-	return st
+	return stateOfSnapshot(h.Snapshot(), room)
 }
 
-// DefaultRoom returns the configured default room, or the first
-// (alphabetically) if none configured/found.
+func stateOfSnapshot(snapshot HubSnapshot, room hue.Room) RoomState {
+	lights := snapshotRoomLights(snapshot, room)
+	if group, ok := snapshot.Grouped[room.GroupedLightID()]; ok {
+		state := RoomState{On: group.On.On, Color: cloneColor(group.Color)}
+		if group.Dimming != nil {
+			state.HasBrightness = true
+			state.Brightness = group.Dimming.Brightness
+		}
+		if group.ColorTemperature != nil && group.ColorTemperature.Mirek > 0 {
+			state.HasTemp = true
+			state.Mirek = group.ColorTemperature.Mirek
+		}
+		for _, light := range lights {
+			if !state.HasBrightness && light.Dimming != nil {
+				state.HasBrightness = true
+				state.Brightness = light.Dimming.Brightness
+			}
+			if !state.HasTemp && light.ColorTemperature != nil && light.ColorTemperature.Mirek > 0 {
+				state.HasTemp = true
+				state.Mirek = light.ColorTemperature.Mirek
+			}
+			if state.Color == nil && light.Color != nil {
+				state.Color = cloneColor(light.Color)
+			}
+		}
+		return state
+	}
+
+	state := RoomState{}
+	var brightnessTotal float64
+	var brightnessCount int
+	for _, light := range lights {
+		state.On = state.On || light.On.On
+		if light.Dimming != nil {
+			brightnessTotal += light.Dimming.Brightness
+			brightnessCount++
+		}
+		if !state.HasTemp && light.ColorTemperature != nil && light.ColorTemperature.Mirek > 0 {
+			state.HasTemp = true
+			state.Mirek = light.ColorTemperature.Mirek
+		}
+		if state.Color == nil && light.Color != nil {
+			state.Color = cloneColor(light.Color)
+		}
+	}
+	if brightnessCount > 0 {
+		state.HasBrightness = true
+		state.Brightness = brightnessTotal / float64(brightnessCount)
+	}
+	return state
+}
+
+// DefaultRoom returns the configured default room, or the first alphabetically.
 func (h *Hub) DefaultRoom() (hue.Room, bool) {
 	rooms := h.Rooms()
 	if len(rooms) == 0 {
 		return hue.Room{}, false
 	}
 	h.mu.RLock()
-	defID := h.cfg.DefaultRoomID
+	defaultID := h.cfg.DefaultRoomID
 	h.mu.RUnlock()
-	for _, r := range rooms {
-		if r.ID == defID {
-			return r, true
+	for _, room := range rooms {
+		if room.ID == defaultID {
+			return room, true
 		}
 	}
 	return rooms[0], true
@@ -470,21 +660,50 @@ func (h *Hub) IsFavourite(roomID string) bool {
 	return false
 }
 
-func (h *Hub) SetDefaultRoom(roomID string) {
+func (h *Hub) SetDefaultRoom(roomID string) error {
+	if _, ok := h.RoomByID(roomID); !ok {
+		return errRoomNotFound
+	}
+	if err := store.UpdateConfig(func(cfg *store.Config) error {
+		cfg.DefaultRoomID = roomID
+		return nil
+	}); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	h.cfg.DefaultRoomID = roomID
-	cfg := *h.cfg
 	h.mu.Unlock()
-	_ = store.SaveConfig(&cfg)
 	h.notify()
+	return nil
 }
 
-func (h *Hub) ToggleFavourite(roomID string) {
+func (h *Hub) ToggleFavourite(roomID string) error {
+	if _, ok := h.RoomByID(roomID); !ok {
+		return errRoomNotFound
+	}
+	if err := store.UpdateConfig(func(cfg *store.Config) error {
+		found := -1
+		for i, id := range cfg.FavouriteRoomIDs {
+			if id == roomID {
+				found = i
+				break
+			}
+		}
+		if found >= 0 {
+			cfg.FavouriteRoomIDs = append(cfg.FavouriteRoomIDs[:found], cfg.FavouriteRoomIDs[found+1:]...)
+		} else {
+			cfg.FavouriteRoomIDs = append(cfg.FavouriteRoomIDs, roomID)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	found := -1
 	for i, id := range h.cfg.FavouriteRoomIDs {
 		if id == roomID {
 			found = i
+			break
 		}
 	}
 	if found >= 0 {
@@ -492,40 +711,56 @@ func (h *Hub) ToggleFavourite(roomID string) {
 	} else {
 		h.cfg.FavouriteRoomIDs = append(h.cfg.FavouriteRoomIDs, roomID)
 	}
-	cfg := *h.cfg
 	h.mu.Unlock()
-	_ = store.SaveConfig(&cfg)
 	h.notify()
+	return nil
 }
 
 // --- Control -----------------------------------------------------------
 
-// SetRoom applies a patch to a room's grouped_light. The optimistic
-// local update mirrors the patch onto every light in the room (so
-// per-light UI values move together with the room), and a coalesced
-// re-fetch reconciles with Bridge truth shortly after.
+// SetRoom applies a patch to a room's grouped_light, or fans out to member
+// lights when the room has no grouped-light service.
 func (h *Hub) SetRoom(roomID string, patch hue.Patch) error {
+	h.controlMu.Lock()
+	defer h.controlMu.Unlock()
+	ctx, cancel := context.WithTimeout(h.context(), 15*time.Second)
+	defer cancel()
+	return h.setRoom(ctx, roomID, patch)
+}
+
+func (h *Hub) setRoom(ctx context.Context, roomID string, patch hue.Patch) error {
 	room, ok := h.RoomByID(roomID)
 	if !ok {
 		return errRoomNotFound
 	}
-	gid := room.GroupedLightID()
-	if gid == "" {
-		return errRoomNotFound
+	groupID := room.GroupedLightID()
+	if groupID == "" {
+		lights := h.RoomLights(room)
+		if len(lights) == 0 {
+			return fmt.Errorf("room %s has no controllable lights", roomID)
+		}
+		var errs []error
+		for _, light := range lights {
+			if err := h.setLight(ctx, light.ID, filteredPatchForLight(light, patch)); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
 	}
-	if err := h.client.SetGroupedLight(gid, patch); err != nil {
+	if err := h.client.SetGroupedLight(ctx, groupID, patch); err != nil {
 		return err
 	}
+
 	roomLights := h.RoomLights(room)
 	h.mu.Lock()
-	if g, ok := h.grouped[gid]; ok {
-		applyPatchToGrouped(&g, patch)
-		h.grouped[gid] = g
+	if group, ok := h.grouped[groupID]; ok {
+		applyPatchToGrouped(&group, patch)
+		h.grouped[groupID] = group
 	}
-	for _, rl := range roomLights {
-		if cur, ok := h.lights[rl.ID]; ok {
-			applyPatchToLight(&cur, filteredPatchForLight(rl, patch))
-			h.lights[rl.ID] = cur
+	for _, roomLight := range roomLights {
+		if current, ok := h.lights[roomLight.ID]; ok {
+			applyPatchToLight(&current, filteredPatchForLight(roomLight, patch))
+			h.lights[roomLight.ID] = current
 		}
 	}
 	h.mu.Unlock()
@@ -536,119 +771,192 @@ func (h *Hub) SetRoom(roomID string, patch hue.Patch) error {
 
 // SetLight applies a patch to an individual light.
 func (h *Hub) SetLight(lightID string, patch hue.Patch) error {
-	if err := h.client.SetLight(lightID, patch); err != nil {
+	h.controlMu.Lock()
+	defer h.controlMu.Unlock()
+	ctx, cancel := context.WithTimeout(h.context(), 15*time.Second)
+	defer cancel()
+	return h.setLight(ctx, lightID, patch)
+}
+
+func (h *Hub) setLight(ctx context.Context, lightID string, patch hue.Patch) error {
+	if err := h.client.SetLight(ctx, lightID, patch); err != nil {
 		return err
 	}
 	h.mu.Lock()
-	if l, ok := h.lights[lightID]; ok {
-		applyPatchToLight(&l, patch)
-		h.lights[lightID] = l
+	if light, ok := h.lights[lightID]; ok {
+		applyPatchToLight(&light, patch)
+		h.lights[lightID] = light
 	}
 	h.mu.Unlock()
 	h.notify()
-	// Room (grouped) state is derived by the Bridge: reconcile soon.
 	h.scheduleRefresh()
 	return nil
 }
 
-// ToggleRoom flips a room's power state.
+// ToggleRoom flips a room's power state atomically with respect to other commands.
 func (h *Hub) ToggleRoom(roomID string) error {
+	h.controlMu.Lock()
+	defer h.controlMu.Unlock()
 	room, ok := h.RoomByID(roomID)
 	if !ok {
 		return errRoomNotFound
 	}
-	return h.SetRoom(roomID, hue.OnPatch(!h.StateOf(room).On))
+	ctx, cancel := context.WithTimeout(h.context(), 15*time.Second)
+	defer cancel()
+	return h.setRoom(ctx, roomID, hue.OnPatch(!h.StateOf(room).On))
 }
 
-// SetAll turns every room on/off, plus lights that belong to no room.
+// SetAll turns every room and every otherwise-unhandled light on or off.
 func (h *Hub) SetAll(on bool) error {
-	var firstErr error
-	groupedDone := map[string]bool{}
-	for _, room := range h.Rooms() {
-		gid := room.GroupedLightID()
-		if gid == "" || groupedDone[gid] {
+	h.controlMu.Lock()
+	defer h.controlMu.Unlock()
+	ctx, cancel := context.WithTimeout(h.context(), 30*time.Second)
+	defer cancel()
+
+	snapshot := h.Snapshot()
+	handled := map[string]bool{}
+	var errs []error
+	for _, room := range snapshot.Rooms {
+		if err := h.setRoom(ctx, room.ID, hue.OnPatch(on)); err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		groupedDone[gid] = true
-		if err := h.SetRoom(room.ID, hue.OnPatch(on)); err != nil && firstErr == nil {
-			firstErr = err
+		for _, light := range snapshotRoomLights(snapshot, room) {
+			handled[light.ID] = true
 		}
 	}
-	inRoom := map[string]bool{}
-	for _, room := range h.Rooms() {
-		for _, l := range h.RoomLights(room) {
-			inRoom[l.ID] = true
-		}
-	}
-	for _, l := range h.Lights() {
-		if !inRoom[l.ID] {
-			if err := h.SetLight(l.ID, hue.OnPatch(on)); err != nil && firstErr == nil {
-				firstErr = err
+	for _, light := range snapshot.Lights {
+		if !handled[light.ID] {
+			if err := h.setLight(ctx, light.ID, hue.OnPatch(on)); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
 // filteredPatchForLight keeps only the parts of a room patch that a
-// given light actually supports (the Bridge likewise ignores the rest).
-func filteredPatchForLight(l hue.Light, p hue.Patch) hue.Patch {
+// given light actually supports.
+func filteredPatchForLight(light hue.Light, patch hue.Patch) hue.Patch {
 	var out hue.Patch
-	if p.On != nil {
-		out.On = p.On
+	if patch.On != nil {
+		out.On = patch.On
 	}
-	if p.Dimming != nil && l.SupportsDimming() {
-		out.Dimming = p.Dimming
+	if patch.Dimming != nil && light.SupportsDimming() {
+		out.Dimming = patch.Dimming
 	}
-	if p.ColorTemp != nil && l.SupportsTemp() {
-		out.ColorTemp = p.ColorTemp
+	if patch.ColorTemp != nil && light.SupportsTemp() {
+		out.ColorTemp = patch.ColorTemp
 	}
-	if p.Color != nil && l.SupportsColor() {
-		out.Color = p.Color
+	if patch.Color != nil && light.SupportsColor() {
+		out.Color = patch.Color
 	}
 	return out
 }
 
-func applyPatchToGrouped(g *hue.GroupedLight, p hue.Patch) {
-	if p.On != nil {
-		g.On = *p.On
+func applyPatchToGrouped(group *hue.GroupedLight, patch hue.Patch) {
+	if patch.On != nil {
+		group.On = *patch.On
 	}
-	if p.Dimming != nil {
-		d := *p.Dimming
-		g.Dimming = &d
+	if patch.Dimming != nil {
+		dimming := *patch.Dimming
+		group.Dimming = &dimming
 	}
-	if p.ColorTemp != nil {
-		ct := hue.ColorTemperature{Mirek: p.ColorTemp.Mirek}
-		if g.ColorTemperature != nil {
-			ct.MirekSchema = g.ColorTemperature.MirekSchema
+	if patch.ColorTemp != nil {
+		temperature := hue.ColorTemperature{Mirek: patch.ColorTemp.Mirek}
+		if group.ColorTemperature != nil {
+			temperature.MirekSchema = cloneMirekSchema(group.ColorTemperature.MirekSchema)
 		}
-		g.ColorTemperature = &ct
+		group.ColorTemperature = &temperature
 	}
-	if p.Color != nil {
-		c := *p.Color
-		g.Color = &c
+	if patch.Color != nil {
+		color := *patch.Color
+		group.Color = &color
 	}
 }
 
-func applyPatchToLight(l *hue.Light, p hue.Patch) {
-	if p.On != nil {
-		l.On = *p.On
+func applyPatchToLight(light *hue.Light, patch hue.Patch) {
+	if patch.On != nil {
+		light.On = *patch.On
 	}
-	if p.Dimming != nil {
-		d := *p.Dimming
-		l.Dimming = &d
+	if patch.Dimming != nil {
+		dimming := *patch.Dimming
+		light.Dimming = &dimming
 	}
-	if p.ColorTemp != nil {
-		ct := hue.ColorTemperature{Mirek: p.ColorTemp.Mirek}
-		if l.ColorTemperature != nil {
-			ct.MirekSchema = l.ColorTemperature.MirekSchema
+	if patch.ColorTemp != nil {
+		temperature := hue.ColorTemperature{Mirek: patch.ColorTemp.Mirek}
+		if light.ColorTemperature != nil {
+			temperature.MirekSchema = cloneMirekSchema(light.ColorTemperature.MirekSchema)
 		}
-		l.ColorTemperature = &ct
+		light.ColorTemperature = &temperature
 	}
-	if p.Color != nil {
-		c := *p.Color
-		l.Color = &c
+	if patch.Color != nil {
+		color := *patch.Color
+		light.Color = &color
 	}
+}
+
+func cloneRooms(rooms []hue.Room) []hue.Room {
+	out := make([]hue.Room, len(rooms))
+	for i, room := range rooms {
+		out[i] = cloneRoom(room)
+	}
+	return out
+}
+
+func cloneRoom(room hue.Room) hue.Room {
+	room.Children = append([]hue.ResourceRef(nil), room.Children...)
+	room.Services = append([]hue.ResourceRef(nil), room.Services...)
+	return room
+}
+
+func cloneDevice(device hue.Device) hue.Device {
+	device.Services = append([]hue.ResourceRef(nil), device.Services...)
+	return device
+}
+
+func cloneLight(light hue.Light) hue.Light {
+	if light.Dimming != nil {
+		dimming := *light.Dimming
+		light.Dimming = &dimming
+	}
+	if light.ColorTemperature != nil {
+		temperature := *light.ColorTemperature
+		temperature.MirekSchema = cloneMirekSchema(light.ColorTemperature.MirekSchema)
+		light.ColorTemperature = &temperature
+	}
+	light.Color = cloneColor(light.Color)
+	return light
+}
+
+func cloneGroupedLight(group hue.GroupedLight) hue.GroupedLight {
+	if group.Dimming != nil {
+		dimming := *group.Dimming
+		group.Dimming = &dimming
+	}
+	if group.ColorTemperature != nil {
+		temperature := *group.ColorTemperature
+		temperature.MirekSchema = cloneMirekSchema(group.ColorTemperature.MirekSchema)
+		group.ColorTemperature = &temperature
+	}
+	group.Color = cloneColor(group.Color)
+	return group
+}
+
+func cloneMirekSchema(schema *hue.MirekSchema) *hue.MirekSchema {
+	if schema == nil {
+		return nil
+	}
+	copy := *schema
+	return &copy
+}
+
+func cloneColor(color *hue.Color) *hue.Color {
+	if color == nil {
+		return nil
+	}
+	copy := *color
+	return &copy
 }
 
 type hubError string

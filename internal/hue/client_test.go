@@ -1,10 +1,12 @@
 package hue
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fakeRooms = `{"errors":[],"data":[{
@@ -32,7 +34,7 @@ func fakeBridge(t *testing.T, handler http.HandlerFunc) (*Client, string) {
 	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "https://")
-	return NewClient(host, "test-key"), host
+	return NewClient(host, "test-key", CertificateFingerprint(srv.Certificate())), host
 }
 
 func TestListRoomsParsesGroupedLight(t *testing.T) {
@@ -43,7 +45,7 @@ func TestListRoomsParsesGroupedLight(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(fakeRooms))
 	})
-	rooms, err := client.ListRooms()
+	rooms, err := client.ListRooms(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +61,7 @@ func TestListLightsParsesCapabilities(t *testing.T) {
 	client, _ := fakeBridge(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(fakeLights))
 	})
-	lights, err := client.ListLights()
+	lights, err := client.ListLights(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,49 @@ func TestClientSurfacesAPIErrors(t *testing.T) {
 	client, _ := fakeBridge(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"errors":[{"description":"unauthorized user"}],"data":[]}`))
 	})
-	if _, err := client.ListRooms(); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+	if _, err := client.ListRooms(context.Background()); err == nil || !strings.Contains(err.Error(), "unauthorized") {
 		t.Errorf("expected unauthorized error, got %v", err)
+	}
+}
+
+func TestClientRejectsChangedCertificatePin(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(strings.TrimPrefix(server.URL, "https://"), "test-key", strings.Repeat("0", 64))
+	if _, err := client.ListRooms(context.Background()); err == nil || !strings.Contains(err.Error(), "certificate changed") {
+		t.Fatalf("expected certificate pin mismatch, got %v", err)
+	}
+}
+
+func TestClientRequiresCertificatePin(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(strings.TrimPrefix(server.URL, "https://"), "test-key", "")
+	if _, err := client.ListRooms(context.Background()); err == nil || !strings.Contains(err.Error(), "pin is missing") {
+		t.Fatalf("expected missing pin error, got %v", err)
+	}
+}
+
+func TestPairCapturesCertificateFingerprint(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`[{"success":{"username":"application-key"}}]`))
+	}))
+	t.Cleanup(server.Close)
+	key, fingerprint, err := Pair(context.Background(), strings.TrimPrefix(server.URL, "https://"), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != "application-key" {
+		t.Fatalf("key = %q", key)
+	}
+	if fingerprint != CertificateFingerprint(server.Certificate()) {
+		t.Fatalf("fingerprint = %q", fingerprint)
 	}
 }

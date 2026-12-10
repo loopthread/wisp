@@ -36,41 +36,40 @@ func Discover(timeout time.Duration) ([]DiscoveredBridge, error) {
 
 	seen := map[string]bool{}
 	var bridges []DiscoveredBridge
-loop:
-	for {
-		select {
-		case <-ctx.Done():
-			break loop
-		case e := <-entries:
-			b := DiscoveredBridge{
-				Name: strings.NewReplacer("\\ ", " ", "\\-", "-").Replace(e.Instance),
-				Host: strings.TrimSuffix(e.HostName, "."),
-				Port: e.Port,
-			}
-			if len(e.AddrIPv4) > 0 {
-				b.IP = e.AddrIPv4[0].String()
-			}
-			for _, txt := range e.Text {
-				if strings.HasPrefix(txt, "bridgeid=") {
-					b.BridgeID = strings.TrimPrefix(txt, "bridgeid=")
-				}
-				if strings.HasPrefix(txt, "modelid=") {
-					b.ModelID = strings.TrimPrefix(txt, "modelid=")
-				}
-			}
-			id := b.BridgeID
-			if id == "" {
-				id = b.IP + b.Host
-			}
-			if b.IP == "" && b.Host == "" {
-				continue
-			}
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			bridges = append(bridges, b)
+	// Browse closes entries when ctx is cancelled. Ranging to closure also
+	// drains any final sender instead of leaving it blocked after we return.
+	for e := range entries {
+		if e == nil {
+			continue
 		}
+		b := DiscoveredBridge{
+			Name: strings.NewReplacer("\\ ", " ", "\\-", "-").Replace(e.Instance),
+			Host: strings.TrimSuffix(e.HostName, "."),
+			Port: e.Port,
+		}
+		if len(e.AddrIPv4) > 0 {
+			b.IP = e.AddrIPv4[0].String()
+		}
+		for _, txt := range e.Text {
+			if strings.HasPrefix(txt, "bridgeid=") {
+				b.BridgeID = strings.TrimPrefix(txt, "bridgeid=")
+			}
+			if strings.HasPrefix(txt, "modelid=") {
+				b.ModelID = strings.TrimPrefix(txt, "modelid=")
+			}
+		}
+		id := b.BridgeID
+		if id == "" {
+			id = b.IP + b.Host
+		}
+		if b.IP == "" && b.Host == "" {
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		bridges = append(bridges, b)
 	}
 	return bridges, nil
 }

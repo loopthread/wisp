@@ -31,19 +31,19 @@ export function ColourPresets(): $CancellablePromise<$models.ColourPresetDTO[] |
 /**
  * Discover scans the LAN for Hue Bridges (mDNS, ~6s).
  */
-export function Discover(): $CancellablePromise<$models.DiscoveredDTO[] | null> {
+export function Discover(): $CancellablePromise<$models.DiscoverResultDTO> {
     return $Call.ByID(1203994389);
 }
 
 /**
- * Forget removes the stored bridge + key and tears down live control.
+ * Forget removes the stored bridge, key and preferences and tears down live control.
  */
-export function Forget(): $CancellablePromise<boolean> {
+export function Forget(): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(2217864291);
 }
 
 /**
- * GetState returns current paired state from the hub snapshot.
+ * GetState returns a coherent snapshot without performing network or keychain I/O.
  */
 export function GetState(): $CancellablePromise<$models.StateDTO> {
     return $Call.ByID(3356478131);
@@ -57,9 +57,8 @@ export function LogPath(): $CancellablePromise<string> {
 }
 
 /**
- * Pair runs the link-button pairing flow against host (blocks up to
- * ~35s while waiting for the button press), then stores the key and
- * bootstraps live control via OnPaired.
+ * Pair runs the link-button pairing flow, stores the key and certificate pin,
+ * then bootstraps live control via OnPaired.
  */
 export function Pair(host: string, bridgeID: string): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(3938845938, host, bridgeID);
@@ -69,7 +68,7 @@ export function SetAll(on: boolean): $CancellablePromise<$models.ActionResultDTO
     return $Call.ByID(3477161225, on);
 }
 
-export function SetDefaultRoom(roomID: string): $CancellablePromise<boolean> {
+export function SetDefaultRoom(roomID: string): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(1764299320, roomID);
 }
 
@@ -95,7 +94,7 @@ export function StartupEnabled(): $CancellablePromise<boolean> {
     return $Call.ByID(1778596428);
 }
 
-export function ToggleFavourite(roomID: string): $CancellablePromise<boolean> {
+export function ToggleFavourite(roomID: string): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(1761340249, roomID);
 }
 
