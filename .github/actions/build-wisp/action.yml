@@ -9,11 +9,9 @@ inputs:
   version:
     description: Version to stamp (leading v optional)
     required: true
-    type: string
   target:
     description: Asset target suffix, e.g. linux-x86_64
     required: true
-    type: string
 
 runs:
   using: composite
@@ -24,23 +22,25 @@ runs:
         VERSION: ${{ inputs.version }}
       run: |
         python3 - <<'PY'
-        import os, pathlib, re
-        v = os.environ["VERSION"].lstrip("v")
+        import json, os, pathlib, re
+        v = os.environ["VERSION"].removeprefix("v")
         p = pathlib.Path("main.go")
         s = p.read_text()
-        s2 = re.sub(r'var appVersion = "[^"]*"', f'var appVersion = "{v}"', s, count=1)
-        assert s2 != s, "appVersion stamp failed in main.go"
+        s2, count = re.subn(r'var appVersion = "[^"]*"', f'var appVersion = "{v}"', s, count=1)
+        if count != 1:
+            raise SystemExit("appVersion stamp failed in main.go")
         p.write_text(s2)
         p = pathlib.Path("build/config.yml")
         s = p.read_text()
-        s2 = re.sub(r'(?m)^(\s*version:\s*")[^"]+(")', rf'\g<1>{v}\g<2>', s, count=1)
-        assert s2 != s, "version stamp failed in build/config.yml"
+        s2, count = re.subn(r'(?m)^(\s*version:\s*")[^"]+(")', rf'\g<1>{v}\g<2>', s, count=1)
+        if count != 1:
+            raise SystemExit("version stamp failed in build/config.yml")
         p.write_text(s2)
-        p = pathlib.Path("frontend/package.json")
-        s = p.read_text()
-        s2 = re.sub(r'"version": "[^"]+"', f'"version": "{v}"', s, count=1)
-        assert s2 != s, "version stamp failed in frontend/package.json"
-        p.write_text(s2)
+        for name, key in (("frontend/package.json", "version"), (".release-please-manifest.json", ".")):
+            p = pathlib.Path(name)
+            data = json.loads(p.read_text())
+            data[key] = v
+            p.write_text(json.dumps(data, indent=2) + "\n")
         print(f"stamped version {v}")
         PY
 
@@ -74,9 +74,21 @@ runs:
         go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
         echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+    - name: Update generated build assets
+      shell: bash
+      run: wails3 task common:update:build-assets
+
+    - name: Test
+      shell: bash
+      run: go test ./...
+
     - name: Generate bindings
       shell: bash
-      run: wails3 generate bindings
+      run: wails3 generate bindings -ts -i
+
+    - name: Verify generated bindings are current
+      shell: bash
+      run: git diff --exit-code -- frontend/bindings
 
     - name: Build
       shell: bash
