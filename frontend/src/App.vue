@@ -58,6 +58,10 @@ const roomKelvinRange = computed(() => {
 const kelvin = (mirek: number) => (mirek > 0 ? Math.round(1e6 / mirek) : 0)
 const toMirek = (k: number) => Math.round(1e6 / k)
 
+// Fill percentage for the custom slider track gradient.
+const pct = (v: number, min: number, max: number) =>
+  max > min ? Math.min(100, Math.max(0, ((v - min) / (max - min)) * 100)) : 0
+
 function hexToRgb(hex: string) {
   const h = hex.replace('#', '')
   return {
@@ -186,6 +190,9 @@ onMounted(async () => {
           <div>
             <h2>{{ state.Bridge?.ProductName || 'Hue Bridge' }}</h2>
             <span class="dim small">{{ state.Bridge?.Host }}</span>
+            <span class="status" :class="{ off: !state.Connected }">
+              <span class="status-dot"></span>{{ state.Connected ? 'Connected' : 'Reconnecting…' }}
+            </span>
           </div>
         </div>
         <p v-if="state.Error" class="error small">{{ state.Error }}</p>
@@ -216,14 +223,12 @@ onMounted(async () => {
             <input type="checkbox" :checked="startupOn" @change="toggleStartup" />
             Start on login
           </label>
-          <p class="dim small">
-            Wisp {{ appVersion }} · {{ state.Connected ? 'Connected' : 'Reconnecting…' }}
-          </p>
-          <p class="dim small break" v-if="logPath">Log: {{ logPath }}</p>
+          <p class="dim small">Wisp {{ appVersion }}</p>
+          <p class="dim small logline" v-if="logPath" :title="logPath">Log: {{ logPath }}</p>
         </div>
       </aside>
 
-      <div class="pane" v-if="selectedRoom">
+      <div class="pane" v-if="selectedRoom" :key="selectedRoom.ID">
         <div class="pane-head">
           <h2>{{ selectedRoom.Name }}</h2>
           <button @click="act(() => WispService.ToggleRoom(selectedRoom.ID))">
@@ -243,6 +248,7 @@ onMounted(async () => {
         <label class="ctl" v-if="selectedRoom.SupportsDimming">
           <span>Brightness <b>{{ Math.round(selectedRoom.Brightness) }}%</b></span>
           <input type="range" min="1" max="100" step="1" :value="Math.round(selectedRoom.Brightness)"
+            :style="{ '--fill': pct(selectedRoom.Brightness, 1, 100) + '%' }"
             @change="patchRoom({ HasBrightness: true, Brightness: Number(($event.target as HTMLInputElement).value) })" />
         </label>
 
@@ -250,6 +256,7 @@ onMounted(async () => {
           <span>Colour temperature <b>{{ kelvin(selectedRoom.Mirek) }}K</b></span>
           <input type="range" :min="roomKelvinRange.minK" :max="roomKelvinRange.maxK" step="50"
             :value="kelvin(selectedRoom.Mirek)"
+            :style="{ '--fill': pct(kelvin(selectedRoom.Mirek), roomKelvinRange.minK, roomKelvinRange.maxK) + '%' }"
             @change="patchRoom({ HasMirek: true, Mirek: toMirek(Number(($event.target as HTMLInputElement).value)) })" />
         </label>
 
@@ -264,7 +271,8 @@ onMounted(async () => {
         </div>
 
         <h3>Lights</h3>
-        <div v-for="l in roomLights(selectedRoom)" :key="l.ID" class="light-card">
+        <div v-for="(l, idx) in roomLights(selectedRoom)" :key="l.ID" class="light-card"
+          :style="{ animationDelay: Number(idx) * 70 + 'ms' }">
           <div class="light-head">
             <span class="dot" :class="{ on: l.On }"></span>
             <span class="lname">{{ l.Name }}</span>
@@ -275,12 +283,14 @@ onMounted(async () => {
           <label class="ctl small-ctl" v-if="l.SupportsDimming">
             <span>Brightness {{ Math.round(l.Brightness) }}%</span>
             <input type="range" min="1" max="100" :value="Math.round(l.Brightness)"
+              :style="{ '--fill': pct(l.Brightness, 1, 100) + '%' }"
               @change="patchLight(l.ID, { HasBrightness: true, Brightness: Number(($event.target as HTMLInputElement).value) })" />
           </label>
           <label class="ctl small-ctl" v-if="l.SupportsTemp && l.HasTemp && l.Mirek > 0">
             <span>Temp {{ kelvin(l.Mirek) }}K</span>
             <input type="range" :min="kelvinRange([l]).minK" :max="kelvinRange([l]).maxK" step="50"
               :value="kelvin(l.Mirek)"
+              :style="{ '--fill': pct(kelvin(l.Mirek), kelvinRange([l]).minK, kelvinRange([l]).maxK) + '%' }"
               @change="patchLight(l.ID, { HasMirek: true, Mirek: toMirek(Number(($event.target as HTMLInputElement).value)) })" />
           </label>
           <div class="ctl small-ctl" v-if="l.SupportsColor">
@@ -323,6 +333,7 @@ onMounted(async () => {
   width: 46px; height: 46px; border-radius: 50%; flex: none;
   background: radial-gradient(circle at 42% 38%, #fff6e8, #ffbe6e 55%, rgba(255, 170, 80, 0.25) 75%, transparent 78%);
   filter: drop-shadow(0 0 18px rgba(255, 180, 90, 0.6));
+  animation: orb-breathe 4.5s ease-in-out infinite;
 }
 h1 { font-size: 1.8rem; margin: 0; }
 h2 { margin: 0 0 0.4rem; font-size: 1.25rem; }
@@ -336,8 +347,10 @@ button {
   padding: 0.42rem 1rem; border-radius: 999px;
   border: 1px solid rgba(255, 190, 110, 0.5);
   background: transparent; color: #ffcf99; cursor: pointer; font: inherit;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 button:hover:not(:disabled) { background: rgba(255, 190, 110, 0.12); }
+button:active:not(:disabled) { transform: scale(0.96); }
 button:disabled { opacity: 0.45; cursor: default; }
 button.ghost { border-color: rgba(255, 255, 255, 0.25); color: #c8ccd6; font-size: 0.85rem; }
 button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
@@ -356,7 +369,9 @@ button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
   display: flex; align-items: center; gap: 0.55rem; width: 100%;
   padding: 0.5rem 0.8rem; border-radius: 10px; text-align: left;
   border: 1px solid transparent; color: #e8eaf0; background: transparent;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
 }
+.room-btn:active { transform: scale(0.98); }
 .room-btn:hover { background: rgba(255, 255, 255, 0.05); }
 .room-btn.active { border-color: rgba(255, 190, 110, 0.45); background: rgba(255, 190, 110, 0.08); }
 .room-name { flex: 1; }
@@ -368,34 +383,126 @@ button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
 .prefs { margin-top: 1.2rem; border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 0.8rem; }
 .check { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0.4rem; }
 .check input { accent-color: #ffbe6e; width: 16px; height: 16px; }
-.break { word-break: break-all; }
+.logline { overflow-wrap: anywhere; line-height: 1.45; }
 .pane {
   flex: 1; min-width: 0; max-width: 560px;
   max-height: calc(100vh - 150px); overflow-y: auto; padding-right: 0.6rem;
+  animation: wisp-enter 0.35s ease both;
+  scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 .pane-head { display: flex; justify-content: space-between; align-items: center; }
 .row-btns { display: flex; gap: 0.4rem; margin: 0.4rem 0 0.8rem; }
 .ctl { display: block; margin: 0.9rem 0; }
 .ctl span { display: block; margin-bottom: 0.3rem; opacity: 0.85; }
-.ctl input[type='range'] { width: 100%; accent-color: #ffbe6e; }
+input[type='range'] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 6px; border-radius: 999px; cursor: pointer; outline: none;
+  background: linear-gradient(90deg, #ffbe6e var(--fill, 50%), rgba(255, 255, 255, 0.14) var(--fill, 50%));
+}
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff6e8; border: 2px solid #ffbe6e;
+  box-shadow: 0 0 10px rgba(255, 190, 110, 0.55);
+  transition: transform 0.15s ease;
+}
+input[type='range']::-webkit-slider-thumb:hover { transform: scale(1.15); }
+input[type='range']::-moz-range-thumb {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #fff6e8; border: 2px solid #ffbe6e;
+  box-shadow: 0 0 10px rgba(255, 190, 110, 0.55);
+}
+input[type='range']::-moz-range-track { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); }
+input[type='range']::-moz-range-progress { height: 6px; border-radius: 999px; background: #ffbe6e; }
 .small-ctl { margin: 0.5rem 0; }
 .swatches { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
 .swatch {
   width: 30px; height: 30px; border-radius: 50%; padding: 0;
   border: 2px solid rgba(255, 255, 255, 0.35);
+  transition: transform 0.15s ease, border-color 0.15s ease;
 }
-.swatch:hover { transform: scale(1.12); }
+.swatch:hover { transform: scale(1.12); border-color: rgba(255, 255, 255, 0.7); }
+.swatch:active { transform: scale(0.94); }
 .light-card {
   border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px;
   padding: 0.7rem 0.9rem; margin-bottom: 0.6rem; background: rgba(255, 255, 255, 0.02);
+  animation: wisp-enter 0.45s ease both;
+  transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+}
+.light-card:hover {
+  border-color: rgba(255, 190, 110, 0.35);
+  background: rgba(255, 255, 255, 0.045);
+  transform: translateY(-1px);
 }
 .light-head { display: flex; align-items: center; gap: 0.6rem; }
 .lights li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; }
-.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: #4a4f5c; }
-.dot.on { background: #ffbe6e; box-shadow: 0 0 10px rgba(255, 190, 110, 0.8); }
+.dot {
+  width: 10px; height: 10px; border-radius: 50%; flex: none; background: #4a4f5c;
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+.dot.on { background: #ffbe6e; animation: dot-pulse 2.4s ease-in-out infinite; }
 .lname { flex: 1; min-width: 6rem; }
 input[type='color'] {
-  width: 44px; height: 30px; padding: 0; border: 1px solid rgba(255,255,255,0.3);
-  border-radius: 8px; background: transparent; cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  width: 34px; height: 34px; padding: 0; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35); background: transparent; cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+input[type='color']:hover { transform: scale(1.1); border-color: rgba(255, 255, 255, 0.7); }
+input[type='color']::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type='color']::-webkit-color-swatch { border: none; border-radius: 50%; }
+input[type='color']::-moz-color-swatch { border: none; border-radius: 50%; }
+/* Connection status pill (Bridge line) */
+.status {
+  display: inline-flex; align-items: center; gap: 0.4rem; margin-top: 0.45rem;
+  padding: 0.18rem 0.6rem; border-radius: 999px; font-size: 0.78rem;
+  border: 1px solid rgba(111, 227, 139, 0.4); color: #b7efc6; background: rgba(111, 227, 139, 0.08);
+}
+.status.off {
+  border-color: rgba(255, 179, 71, 0.45); color: #ffd9a3; background: rgba(255, 179, 71, 0.08);
+}
+.status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #6fe38b; box-shadow: 0 0 8px rgba(111, 227, 139, 0.8);
+  animation: status-pulse 2s ease-in-out infinite;
+}
+.status.off .status-dot { background: #ffb347; box-shadow: 0 0 8px rgba(255, 179, 71, 0.8); }
+
+/* Entrance / ambient animations */
+.layout, .panel { animation: wisp-enter 0.4s ease both; }
+@keyframes wisp-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes orb-breathe {
+  0%, 100% { filter: drop-shadow(0 0 14px rgba(255, 180, 90, 0.45)); transform: scale(1); }
+  50% { filter: drop-shadow(0 0 24px rgba(255, 180, 90, 0.75)); transform: scale(1.05); }
+}
+@keyframes dot-pulse {
+  0%, 100% { box-shadow: 0 0 8px rgba(255, 190, 110, 0.7); }
+  50% { box-shadow: 0 0 16px rgba(255, 190, 110, 0.95); }
+}
+@keyframes status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Scrollbar + focus polish */
+.pane::-webkit-scrollbar { width: 10px; }
+.pane::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14); border-radius: 999px;
+  border: 3px solid transparent; background-clip: content-box;
+}
+.pane::-webkit-scrollbar-track { background: transparent; }
+button:focus-visible, input:focus-visible {
+  outline: 2px solid rgba(255, 190, 110, 0.75); outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

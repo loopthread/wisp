@@ -1,8 +1,9 @@
 # AGENTS.md — Wisp
 
 Wisp is a cross-platform tray app for Philips Hue lights (Go + Wails v3).
-Design, decisions and phased plan: [`DESIGN.md`](DESIGN.md) — read it
-before changing behaviour, especially tray/window interaction rules.
+Tray/window interaction rules are documented in `traymenu.go`/`main.go`
+comments and the Verify checklist below — read them before changing
+behaviour.
 
 ## Release automation (canonical)
 
@@ -52,8 +53,8 @@ Baseline: `0.1.0` everywhere.
 
 ### Documented exceptions to the contract
 
-1. **No updater yet.** Wisp has no self-updater in MVP (DESIGN.md Phase 6
-   stretch), so contract §5 has nothing to apply to today. When an
+1. **No updater yet.** Wisp has no self-updater yet, so contract §5 has
+   nothing to apply to today. When an
    updater is added (Wails v3 updater is the candidate), it must read
    `manifest.json`, select assets by exact contract name, verify
    sha256/size, and compare SemVer — in the same change as its workflow.

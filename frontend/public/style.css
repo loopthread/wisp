@@ -83,9 +83,8 @@ body {
     flex-direction: column;             /* content area + footer pinned to the bottom */
     /* Respect mobile safe areas (notch / home indicator). No bottom padding:
        the footer sits flush at the bottom edge. */
-    /* Wider outer margins on the golden scale (φ² top/right, φ³ left). */
-    padding: max(var(--s-4), env(safe-area-inset-top)) max(var(--s-4), env(safe-area-inset-right))
-             0 max(var(--s-5), env(safe-area-inset-left));
+    /* Wisp controls its own full-window layout (App.vue .poc). */
+    padding: 0;
 }
 
 .container {

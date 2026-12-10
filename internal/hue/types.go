@@ -1,5 +1,5 @@
 // Package hue is a hand-rolled client for the Philips Hue CLIP API v2
-// (Bridge v2 only, local network). See DESIGN.md §6.
+// (Bridge v2 only, local network).
 package hue
 
 // ResourceRef is a CLIP v2 reference to another resource.

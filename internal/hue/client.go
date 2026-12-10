@@ -13,7 +13,7 @@ import (
 // Client is a minimal CLIP v2 REST client.
 //
 // The Bridge serves HTTPS with a self-signed certificate. Certificate
-// pinning (TOFU at pair time) is planned in DESIGN.md §6; for now we
+// pinning (TOFU at pair time) is planned; for now we
 // skip verification, scoped to the paired Bridge host only.
 type Client struct {
 	host string

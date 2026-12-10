@@ -2,15 +2,14 @@
 
 A small cross-platform system-tray app for controlling Philips Hue lights.
 Its tray icon is a little glowing wisp whose colour/brightness reflects
-the lights (default room). See [DESIGN.md](DESIGN.md) for the full design
-and implementation plan.
+the lights (default room).
 
-**Status: Phases 1–4 working** against a real Bridge (discovery,
-link-button pairing, keychain storage), live state via CLIP v2 SSE +
-30s poll, full tray menu (favourites, room preset submenus, all
-on/off, dynamic wisp icon), and window controls (room + per-light
-brightness/temp/colour), startup-on-login (all 3 OSes), single-instance,
-and file logging (Phase 6). Remaining stretch: signed installers.
+**Status:** working against a real Bridge (discovery, link-button
+pairing, keychain storage), live state via CLIP v2 SSE + 30s poll, full
+tray menu (favourites, room preset submenus, all on/off, dynamic wisp
+icon), and window controls (room + per-light brightness/temp/colour),
+startup-on-login (all 3 OSes), single-instance, and file logging.
+Remaining stretch: signed installers.
 
 ## Build & run
 

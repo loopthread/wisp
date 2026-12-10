@@ -1,10 +1,8 @@
 package main
 
-// Wisp — a small glowing wisp for controlling Philips Hue lights.
-// See DESIGN.md for the design and phased implementation plan.
-//
-// Phase 3/4: live Hue state (hub + SSE), full tray menu, dynamic tray
-// icon, and window controls (services in wispservice.go).
+// Wisp — a small glowing wisp for controlling Philips Hue lights:
+// live Hue state (hub + SSE), full tray menu, dynamic tray icon, and
+// window controls (services in wispservice.go).
 
 import (
 	"context"
@@ -142,7 +140,7 @@ func (r *runtime) refreshTray() {
 	r.tray.SetIcon(tray.RenderOrb(64, col, bri))
 }
 
-// flickerLoop swaps icon brightness while disconnected (DESIGN §4.5).
+// flickerLoop swaps icon brightness while disconnected.
 func (r *runtime) flickerLoop() {
 	ticker := time.NewTicker(700 * time.Millisecond)
 	defer ticker.Stop()

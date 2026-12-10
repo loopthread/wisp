@@ -15,7 +15,7 @@ func (p ColourPreset) Hex() string {
 	return fmt.Sprintf("#%02X%02X%02X", p.R, p.G, p.B)
 }
 
-// ColourPresets is the hardcoded tray/window preset list (DESIGN.md §4.2).
+// ColourPresets is the hardcoded tray/window preset list.
 var ColourPresets = []ColourPreset{
 	{Name: "Soft White", R: 0xFF, G: 0xF1, B: 0xD6},
 	{Name: "Warm White", R: 0xFF, G: 0xD9, B: 0xA3},
@@ -35,7 +35,7 @@ type TempPreset struct {
 	Kelvin int
 }
 
-// TempPresets is the hardcoded tray preset list (DESIGN.md §4.2).
+// TempPresets is the hardcoded tray preset list.
 var TempPresets = []TempPreset{
 	{Name: "Warm", Kelvin: 2200},
 	{Name: "Soft", Kelvin: 2700},
