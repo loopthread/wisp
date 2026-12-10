@@ -1,82 +1,76 @@
-// Package tray renders the Wisp tray icon: a glowing orb with a
-// tapering tail, tinted by the state of the default room.
+// Package tray renders the Wisp tray mark: the monochrome Wisp glyph
+// tinted by the state of the default room.
 package tray
 
 import (
 	"bytes"
+	_ "embed"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
 )
 
-// RenderOrb renders the wisp at the given pixel size. glow is the orb
-// colour; brightness (0..1) scales luminance/alpha so the same shape
+// wisp-mono.png is rasterised from icons/icon-mono.svg.
+//
+//go:embed wisp-mono.png
+var wispMonoPNG []byte
+
+var (
+	monoOnce sync.Once
+	monoMark image.Image
+)
+
+func monoImage() image.Image {
+	monoOnce.Do(func() {
+		img, err := png.Decode(bytes.NewReader(wispMonoPNG))
+		if err != nil {
+			// The embedded asset is generated from the icon source; a
+			// decode failure means the binary is corrupt.
+			panic(err)
+		}
+		monoMark = img
+	})
+	return monoMark
+}
+
+// RenderMark renders the Wisp mark at the given pixel size. glow is the
+// mark colour; brightness (0..1) scales luminance/alpha so the same shape
 // can serve on (bright), dim and off (pale, low brightness) states.
 // The disconnected "flicker" is produced by the caller swapping
 // between two brightnesses over time.
-func RenderOrb(size int, glow color.RGBA, brightness float64) []byte {
+func RenderMark(size int, glow color.RGBA, brightness float64) []byte {
 	if size <= 0 {
 		size = 64
 	}
-	if brightness < 0 {
-		brightness = 0
-	}
-	if brightness > 1 {
-		brightness = 1
-	}
+	brightness = clamp01(brightness)
+	src := monoImage()
+
+	bounds := src.Bounds()
+	scaleX := float64(bounds.Dx()) / float64(size)
+	scaleY := float64(bounds.Dy()) / float64(size)
 
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	s := float64(size)
-	cx, cy, r := 0.54*s, 0.36*s, 0.23*s // head centre/radius
-	aa := 0.045 * s                     // anti-aliasing band
+	lum := 0.30 + 0.70*brightness
+	r := float64(glow.R) * lum
+	g := float64(glow.G) * lum
+	b := float64(glow.B) * lum
+	alphaScale := 0.35 + 0.65*brightness
 
 	for y := 0; y < size; y++ {
+		y0 := float64(y) * scaleY
 		for x := 0; x < size; x++ {
-			fx, fy := float64(x)+0.5, float64(y)+0.5
-
-			// Head: circle.
-			dHead := math.Hypot(fx-cx, fy-cy) - r
-
-			// Tail: tapering shape below the head, drifting left
-			// and narrowing to a point.
-			dTail := math.Inf(1)
-			if fy > cy {
-				t := (fy - cy) / (0.94*s - cy)
-				if t <= 1 {
-					tailCx := cx - t*0.26*s
-					halfW := r * math.Pow(1-t, 1.25) * 0.8
-					dTail = math.Abs(fx-tailCx) - halfW
-				}
-			}
-			d := math.Min(dHead, dTail)
-
-			// Solid body with anti-aliased edge.
-			body := clamp01(0.5 - d/aa)
-			// Soft outer glow.
-			sigma := 0.16 * s
-			glowA := math.Exp(-(d * d) / (2 * sigma * sigma))
-			if d < 0 {
-				glowA = 1
-			}
-			alpha := math.Max(body, glowA*0.38)
-			if alpha <= 0 {
+			x0 := float64(x) * scaleX
+			a := averageAlpha(src, x0, y0, x0+scaleX, y0+scaleY)
+			if a <= 0 {
 				continue
 			}
-
-			// Core leans white near the head centre.
-			coreMix := clamp01(-dHead / (r * 0.9))
-			cr := lerp(float64(glow.R), 255, coreMix*0.55)
-			cg := lerp(float64(glow.G), 255, coreMix*0.55)
-			cb := lerp(float64(glow.B), 255, coreMix*0.55)
-
-			lum := 0.30 + 0.70*brightness
-			a := alpha * (0.35 + 0.65*brightness)
 			img.SetRGBA(x, y, color.RGBA{
-				R: clampByte(cr * lum),
-				G: clampByte(cg * lum),
-				B: clampByte(cb * lum),
-				A: clampByte(a * 255),
+				R: clampByte(r),
+				G: clampByte(g),
+				B: clampByte(b),
+				A: clampByte(a * alphaScale * 255),
 			})
 		}
 	}
@@ -87,6 +81,24 @@ func RenderOrb(size int, glow color.RGBA, brightness float64) []byte {
 		panic(err)
 	}
 	return buf.Bytes()
+}
+
+// averageAlpha returns the mean alpha of src over the given source
+// rectangle, sampled on a small grid so downscaled edges stay smooth.
+func averageAlpha(src image.Image, x0, y0, x1, y1 float64) float64 {
+	const samples = 4
+	var sum float64
+	dx := (x1 - x0) / samples
+	dy := (y1 - y0) / samples
+	for j := 0; j < samples; j++ {
+		sy := int(math.Floor(y0 + (float64(j)+0.5)*dy))
+		for i := 0; i < samples; i++ {
+			sx := int(math.Floor(x0 + (float64(i)+0.5)*dx))
+			_, _, _, a := src.At(sx, sy).RGBA()
+			sum += float64(a) / 0xffff
+		}
+	}
+	return sum / (samples * samples)
 }
 
 func clamp01(v float64) float64 {
@@ -108,5 +120,3 @@ func clampByte(v float64) uint8 {
 	}
 	return uint8(v + 0.5)
 }
-
-func lerp(a, b, t float64) float64 { return a + (b-a)*t }

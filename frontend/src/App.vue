@@ -422,7 +422,7 @@ onBeforeUnmount(() => {
               ></button>
               <input
                 type="color"
-                :value="selectedRoom.ColorHex || '#FFD9A3'"
+                :value="selectedRoom.ColorHex || '#A6F0FF'"
                 aria-label="Room colour"
                 :disabled="controlsDisabled"
                 @change="patchRoomRGB(($event.target as HTMLInputElement).value)"
@@ -478,7 +478,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   padding: clamp(1rem, 3vh, 1.6rem) clamp(1rem, 3vw, 2.25rem);
   background:
-    radial-gradient(560px 360px at 18% 0%, rgba(255, 190, 110, 0.12), transparent 70%),
+    radial-gradient(560px 360px at 18% 0%, rgba(95, 210, 251, 0.10), transparent 70%),
     var(--ink);
   color: var(--text);
 }
@@ -496,7 +496,7 @@ onBeforeUnmount(() => {
   width: 48px;
   height: 48px;
   flex: none;
-  filter: drop-shadow(0 0 16px rgba(255, 180, 90, 0.42));
+  filter: drop-shadow(0 0 16px rgba(95, 210, 251, 0.42));
   animation: orb-breathe 4.5s ease-in-out infinite;
 }
 
@@ -626,18 +626,18 @@ button:disabled {
 
 button.primary {
   border-color: transparent;
-  background: linear-gradient(135deg, #ffd9a3, #ffae5c);
-  color: #2a1b0d;
-  box-shadow: 0 8px 24px rgba(255, 170, 80, 0.16);
+  background: linear-gradient(135deg, #a6f0ff, #2f9bee);
+  color: #06212e;
+  box-shadow: 0 8px 24px rgba(47, 155, 238, 0.2);
 }
 
 button.primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #ffe4bd, #ffbd78);
+  background: linear-gradient(135deg, #c4f7ff, #5fd2fb);
 }
 
 button.ghost {
   border-color: var(--border-strong);
-  color: #d2cec6;
+  color: #c3d5de;
   background: transparent;
   font-size: 0.8rem;
   font-weight: 500;
@@ -820,7 +820,7 @@ button.danger-solid {
 
 .dot.on {
   background: var(--accent);
-  box-shadow: 0 0 9px rgba(255, 190, 110, 0.72);
+  box-shadow: 0 0 9px rgba(95, 210, 251, 0.72);
 }
 
 .rail-actions,
@@ -859,7 +859,7 @@ button.danger-solid {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: #d2cec6;
+  color: #c3d5de;
   font-size: 0.86rem;
   cursor: pointer;
 }
@@ -938,8 +938,8 @@ input[type='range']::-webkit-slider-thumb {
   height: 18px;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  background: #fff6e8;
-  box-shadow: 0 0 10px rgba(255, 190, 110, 0.5);
+  background: #eafeff;
+  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
   transition: transform 0.15s ease;
 }
 
@@ -952,8 +952,8 @@ input[type='range']::-moz-range-thumb {
   height: 16px;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  background: #fff6e8;
-  box-shadow: 0 0 10px rgba(255, 190, 110, 0.5);
+  background: #eafeff;
+  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
 }
 
 input[type='range']::-moz-range-track {
@@ -998,7 +998,7 @@ input[type='range']:disabled {
 }
 
 .swatch.selected {
-  border-color: #fff6e8;
+  border-color: #eafeff;
   box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--accent);
 }
 
@@ -1085,8 +1085,8 @@ input[type='color']::-moz-color-swatch {
 }
 
 @keyframes orb-breathe {
-  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 14px rgba(255, 180, 90, 0.38)); }
-  50% { transform: scale(1.045); filter: drop-shadow(0 0 22px rgba(255, 180, 90, 0.58)); }
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 14px rgba(95, 210, 251, 0.38)); }
+  50% { transform: scale(1.045); filter: drop-shadow(0 0 22px rgba(95, 210, 251, 0.58)); }
 }
 
 @keyframes spin {
