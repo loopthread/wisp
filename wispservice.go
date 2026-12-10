@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -78,6 +79,11 @@ type DiscoveredDTO struct {
 	ModelID  string
 }
 
+type DiscoverResultDTO struct {
+	Bridges []DiscoveredDTO
+	Error   string
+}
+
 type ColourPresetDTO struct {
 	Name string
 	Hex  string
@@ -100,8 +106,8 @@ type PatchDTO struct {
 func (p PatchDTO) toHue(gamut string) hue.Patch {
 	var patch hue.Patch
 	if p.HasOn {
-		o := hue.OnPatch(p.On)
-		patch.On = o.On
+		on := hue.OnPatch(p.On)
+		patch.On = on.On
 	}
 	if p.HasBrightness {
 		patch.Dimming = &hue.Dimming{Brightness: p.Brightness}
@@ -133,16 +139,18 @@ type ActionResultDTO struct {
 
 // WispService is the frontend-facing service.
 type WispService struct {
+	lifecycleMu sync.Mutex
 	mu          sync.RWMutex
 	hubState    *Hub
-	OnPaired    func(host, bridgeID string)
+	bridgeHost  string
+	bridgeID    string
+	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
 }
 
 func NewWispService() *WispService { return &WispService{} }
 
 // setHub is called by main when live control is bootstrapped/torn down.
-// Unexported so it is not exposed in the frontend bindings.
 func (s *WispService) setHub(h *Hub) {
 	s.mu.Lock()
 	s.hubState = h
@@ -155,54 +163,75 @@ func (s *WispService) hub() *Hub {
 	return s.hubState
 }
 
-// bridgeTarget resolves host+key from env overrides (dev) or stored config.
-func bridgeTarget() (host, bridgeID, key string, configured bool) {
+func (s *WispService) setBridgeIdentity(host, bridgeID string) {
+	s.mu.Lock()
+	s.bridgeHost = host
+	s.bridgeID = bridgeID
+	s.mu.Unlock()
+}
+
+func (s *WispService) bridgeIdentity() (string, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.bridgeHost, s.bridgeID
+}
+
+// bridgeTarget resolves host, key and certificate pin from env overrides
+// (dev) or stored config.
+func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool) {
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		log.Printf("wisp: load config: %v", err)
 		cfg = &store.Config{}
 	}
 	host, bridgeID = cfg.BridgeHost, cfg.BridgeID
+	fingerprint = cfg.CertFingerprint
 	if envHost := os.Getenv("WISP_BRIDGE_HOST"); envHost != "" {
 		host = envHost
 	}
+	if envFingerprint := os.Getenv("WISP_HUE_CERT_FINGERPRINT"); envFingerprint != "" {
+		fingerprint = envFingerprint
+	}
 	if envKey := os.Getenv("WISP_HUE_KEY"); envKey != "" {
-		return host, bridgeID, envKey, host != ""
+		return host, bridgeID, envKey, fingerprint, host != "" && fingerprint != ""
 	}
 	if host == "" {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	if bridgeID == "" {
 		bridgeID = host
 	}
-	k, err := store.LoadKey(bridgeID)
+	if fingerprint == "" {
+		log.Printf("wisp: bridge has no saved certificate pin; open Wisp to pair again")
+		return host, bridgeID, "", "", false
+	}
+	key, err = store.LoadKey(bridgeID)
 	if err != nil {
 		log.Printf("wisp: %v", err)
-		return host, bridgeID, "", false
+		return host, bridgeID, "", fingerprint, false
 	}
-	return host, bridgeID, k, true
+	return host, bridgeID, key, fingerprint, true
 }
 
-func colorHex(c *hue.Color) string {
-	if c == nil {
+func colorHex(color *hue.Color) string {
+	if color == nil {
 		return ""
 	}
-	rgb := hue.XYToRGB(c.XY.X, c.XY.Y, c.GamutType)
+	rgb := hue.XYToRGB(color.XY.X, color.XY.Y, color.GamutType)
 	return fmt.Sprintf("#%02X%02X%02X", rgb.R, rgb.G, rgb.B)
 }
 
-// GetState returns current paired state from the hub snapshot.
+// GetState returns a coherent snapshot without performing network or keychain I/O.
 func (s *WispService) GetState() StateDTO {
 	h := s.hub()
 	if h == nil {
 		return StateDTO{Paired: false, Rooms: []RoomDTO{}, Lights: []LightDTO{}}
 	}
-	h.EnsureRefreshed()
-
-	host, bridgeID, _, _ := bridgeTarget()
+	snapshot := h.Snapshot()
+	host, bridgeID := s.bridgeIdentity()
 	state := StateDTO{
 		Paired:    true,
-		Connected: h.Connected(),
+		Connected: snapshot.Connected,
 		Bridge: &BridgeDTO{
 			ProductName: "Hue Bridge",
 			Name:        "Hue Bridge",
@@ -211,68 +240,78 @@ func (s *WispService) GetState() StateDTO {
 		},
 		Rooms:  []RoomDTO{},
 		Lights: []LightDTO{},
-	}
-	if !h.Connected() {
-		if msg := h.LastError(); msg != "" {
-			state.Error = msg
-		}
+		Error:  snapshot.LastError,
 	}
 
-	defRoom, hasDef := h.DefaultRoom()
-	for _, l := range h.Lights() {
+	lights := make([]hue.Light, 0, len(snapshot.Lights))
+	for _, light := range snapshot.Lights {
+		lights = append(lights, light)
+	}
+	sort.Slice(lights, func(i, j int) bool { return lights[i].Metadata.Name < lights[j].Metadata.Name })
+	for _, light := range lights {
 		dto := LightDTO{
-			ID:              l.ID,
-			Name:            l.Metadata.Name,
-			On:              l.On.On,
-			SupportsDimming: l.SupportsDimming(),
-			SupportsTemp:    l.SupportsTemp(),
-			SupportsColor:   l.SupportsColor(),
+			ID:              light.ID,
+			Name:            light.Metadata.Name,
+			On:              light.On.On,
+			SupportsDimming: light.SupportsDimming(),
+			SupportsTemp:    light.SupportsTemp(),
+			SupportsColor:   light.SupportsColor(),
 		}
-		if l.Dimming != nil {
+		if light.Dimming != nil {
 			dto.HasBrightness = true
-			dto.Brightness = l.Dimming.Brightness
+			dto.Brightness = light.Dimming.Brightness
 		}
-		if l.ColorTemperature != nil {
+		if light.ColorTemperature != nil {
 			dto.HasTemp = true
-			dto.Mirek = l.ColorTemperature.Mirek
-			if l.ColorTemperature.MirekSchema != nil {
-				dto.MirekMin = l.ColorTemperature.MirekSchema.MirekMinimum
-				dto.MirekMax = l.ColorTemperature.MirekSchema.MirekMaximum
+			dto.Mirek = light.ColorTemperature.Mirek
+			if light.ColorTemperature.MirekSchema != nil {
+				dto.MirekMin = light.ColorTemperature.MirekSchema.MirekMinimum
+				dto.MirekMax = light.ColorTemperature.MirekSchema.MirekMaximum
 			}
 		}
-		if l.Color != nil {
+		if light.Color != nil {
 			dto.HasColor = true
-			dto.X = l.Color.XY.X
-			dto.Y = l.Color.XY.Y
-			dto.GamutType = l.Color.GamutType
-			dto.ColorHex = colorHex(l.Color)
+			dto.X = light.Color.XY.X
+			dto.Y = light.Color.XY.Y
+			dto.GamutType = light.Color.GamutType
+			dto.ColorHex = colorHex(light.Color)
 		}
 		state.Lights = append(state.Lights, dto)
 	}
 
-	for _, room := range h.Rooms() {
-		lights := h.RoomLights(room)
-		st := h.StateOf(room)
-		dim, temp, col := roomSupports(lights)
+	favourites := make(map[string]bool, len(snapshot.FavouriteRoomIDs))
+	for _, id := range snapshot.FavouriteRoomIDs {
+		favourites[id] = true
+	}
+	rooms := append([]hue.Room(nil), snapshot.Rooms...)
+	sort.Slice(rooms, func(i, j int) bool { return rooms[i].Metadata.Name < rooms[j].Metadata.Name })
+	defaultRoomID := snapshot.DefaultRoomID
+	if defaultRoomID == "" && len(rooms) > 0 {
+		defaultRoomID = rooms[0].ID
+	}
+	for _, room := range rooms {
+		roomLights := snapshotRoomLights(snapshot, room)
+		roomState := stateOfSnapshot(snapshot, room)
+		dim, temp, col := roomSupports(roomLights)
 		dto := RoomDTO{
 			ID:              room.ID,
 			Name:            room.Metadata.Name,
 			GroupedLightID:  room.GroupedLightID(),
 			LightIDs:        []string{},
-			On:              st.On,
-			Brightness:      st.Brightness,
-			HasBrightness:   st.HasBrightness,
-			Mirek:           st.Mirek,
-			HasTemp:         st.HasTemp,
-			ColorHex:        colorHex(st.Color),
+			On:              roomState.On,
+			Brightness:      roomState.Brightness,
+			HasBrightness:   roomState.HasBrightness,
+			Mirek:           roomState.Mirek,
+			HasTemp:         roomState.HasTemp,
+			ColorHex:        colorHex(roomState.Color),
 			SupportsDimming: dim,
 			SupportsTemp:    temp,
 			SupportsColor:   col,
-			IsFavourite:     h.IsFavourite(room.ID),
-			IsDefault:       hasDef && room.ID == defRoom.ID,
+			IsFavourite:     favourites[room.ID],
+			IsDefault:       room.ID == defaultRoomID,
 		}
-		for _, l := range lights {
-			dto.LightIDs = append(dto.LightIDs, l.ID)
+		for _, light := range roomLights {
+			dto.LightIDs = append(dto.LightIDs, light.ID)
 		}
 		state.Rooms = append(state.Rooms, dto)
 	}
@@ -280,27 +319,29 @@ func (s *WispService) GetState() StateDTO {
 }
 
 // Discover scans the LAN for Hue Bridges (mDNS, ~6s).
-func (s *WispService) Discover() []DiscoveredDTO {
+func (s *WispService) Discover() DiscoverResultDTO {
 	bridges, err := hue.Discover(6 * time.Second)
 	if err != nil {
 		log.Printf("wisp: discover: %v", err)
-		return []DiscoveredDTO{}
+		return DiscoverResultDTO{Error: err.Error()}
 	}
 	out := make([]DiscoveredDTO, 0, len(bridges))
-	for _, b := range bridges {
+	for _, bridge := range bridges {
 		out = append(out, DiscoveredDTO{
-			Name: b.Name, Host: b.Host, IP: b.IP, Port: b.Port,
-			BridgeID: b.BridgeID, ModelID: b.ModelID,
+			Name: bridge.Name, Host: bridge.Host, IP: bridge.IP, Port: bridge.Port,
+			BridgeID: bridge.BridgeID, ModelID: bridge.ModelID,
 		})
 	}
-	return out
+	return DiscoverResultDTO{Bridges: out}
 }
 
-// Pair runs the link-button pairing flow against host (blocks up to
-// ~35s while waiting for the button press), then stores the key and
-// bootstraps live control via OnPaired.
+// Pair runs the link-button pairing flow, stores the key and certificate pin,
+// then bootstraps live control via OnPaired.
 func (s *WispService) Pair(host, bridgeID string) ActionResultDTO {
-	key, err := hue.Pair(context.Background(), host, 35*time.Second)
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	key, fingerprint, err := hue.Pair(context.Background(), host, 35*time.Second)
 	if err != nil {
 		log.Printf("wisp: pair with %s failed: %v", host, err)
 		return ActionResultDTO{Error: err.Error()}
@@ -312,40 +353,60 @@ func (s *WispService) Pair(host, bridgeID string) ActionResultDTO {
 	if err := store.SaveKey(account, key); err != nil {
 		return ActionResultDTO{Error: "paired, but storing the key failed: " + err.Error()}
 	}
-	cfg, _ := store.LoadConfig()
-	if cfg == nil {
-		cfg = &store.Config{}
-	}
-	cfg.BridgeHost = host
-	cfg.BridgeID = account
-	if err := store.SaveConfig(cfg); err != nil {
+	if err := store.UpdateConfig(func(cfg *store.Config) error {
+		cfg.BridgeHost = host
+		cfg.BridgeID = account
+		cfg.CertFingerprint = fingerprint
+		cfg.DefaultRoomID = ""
+		cfg.FavouriteRoomIDs = nil
+		return nil
+	}); err != nil {
+		_ = store.DeleteKey(account)
 		return ActionResultDTO{Error: "paired, but saving config failed: " + err.Error()}
 	}
 	log.Printf("wisp: paired with bridge at %s", host)
+	s.setBridgeIdentity(host, account)
 	if s.OnPaired != nil {
-		s.OnPaired(host, account)
+		if err := s.OnPaired(host, account, fingerprint); err != nil {
+			return ActionResultDTO{Error: "paired, but live control could not start: " + err.Error()}
+		}
 	}
 	return ActionResultDTO{Success: true}
 }
 
-// Forget removes the stored bridge + key and tears down live control.
-func (s *WispService) Forget() bool {
-	cfg, _ := store.LoadConfig()
-	if cfg != nil {
-		if cfg.BridgeID != "" {
-			store.DeleteKey(cfg.BridgeID)
-		}
+// Forget removes the stored bridge, key and preferences and tears down live control.
+func (s *WispService) Forget() ActionResultDTO {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return ActionResultDTO{Error: "could not read the saved Bridge configuration: " + err.Error()}
+	}
+	bridgeID := cfg.BridgeID
+	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.BridgeHost = ""
 		cfg.BridgeID = ""
+		cfg.CertFingerprint = ""
 		cfg.DefaultRoomID = ""
 		cfg.FavouriteRoomIDs = nil
-		_ = store.SaveConfig(cfg)
+		return nil
+	}); err != nil {
+		return ActionResultDTO{Error: "could not clear the saved Bridge configuration: " + err.Error()}
+	}
+	var keyErr error
+	if bridgeID != "" {
+		keyErr = store.DeleteKey(bridgeID)
 	}
 	s.setHub(nil)
+	s.setBridgeIdentity("", "")
 	if s.OnForgotten != nil {
 		s.OnForgotten()
 	}
-	return true
+	if keyErr != nil {
+		return ActionResultDTO{Error: "Bridge forgotten, but the saved key could not be removed: " + keyErr.Error()}
+	}
+	return ActionResultDTO{Success: true}
 }
 
 // --- Control -----------------------------------------------------------
@@ -356,8 +417,8 @@ func (s *WispService) SetLight(lightID string, patch PatchDTO) ActionResultDTO {
 		return ActionResultDTO{Error: "not paired"}
 	}
 	gamut := "C"
-	if l, ok := h.LightByID(lightID); ok && l.Color != nil && l.Color.GamutType != "" {
-		gamut = l.Color.GamutType
+	if light, ok := h.LightByID(lightID); ok && light.Color != nil && light.Color.GamutType != "" {
+		gamut = light.Color.GamutType
 	}
 	if err := h.SetLight(lightID, patch.toHue(gamut)); err != nil {
 		return ActionResultDTO{Error: err.Error()}
@@ -370,10 +431,23 @@ func (s *WispService) SetRoom(roomID string, patch PatchDTO) ActionResultDTO {
 	if h == nil {
 		return ActionResultDTO{Error: "not paired"}
 	}
-	if err := h.SetRoom(roomID, patch.toHue("C")); err != nil {
+	if err := h.SetRoom(roomID, patch.toHue(roomGamut(h, roomID))); err != nil {
 		return ActionResultDTO{Error: err.Error()}
 	}
 	return ActionResultDTO{Success: true}
+}
+
+func roomGamut(h *Hub, roomID string) string {
+	room, ok := h.RoomByID(roomID)
+	if !ok {
+		return "C"
+	}
+	for _, light := range h.RoomLights(room) {
+		if light.Color != nil && light.Color.GamutType != "" {
+			return light.Color.GamutType
+		}
+	}
+	return "C"
 }
 
 func (s *WispService) ToggleRoom(roomID string) ActionResultDTO {
@@ -398,18 +472,26 @@ func (s *WispService) SetAll(on bool) ActionResultDTO {
 	return ActionResultDTO{Success: true}
 }
 
-func (s *WispService) SetDefaultRoom(roomID string) bool {
-	if h := s.hub(); h != nil {
-		h.SetDefaultRoom(roomID)
+func (s *WispService) SetDefaultRoom(roomID string) ActionResultDTO {
+	h := s.hub()
+	if h == nil {
+		return ActionResultDTO{Error: "not paired"}
 	}
-	return true
+	if err := h.SetDefaultRoom(roomID); err != nil {
+		return ActionResultDTO{Error: err.Error()}
+	}
+	return ActionResultDTO{Success: true}
 }
 
-func (s *WispService) ToggleFavourite(roomID string) bool {
-	if h := s.hub(); h != nil {
-		h.ToggleFavourite(roomID)
+func (s *WispService) ToggleFavourite(roomID string) ActionResultDTO {
+	h := s.hub()
+	if h == nil {
+		return ActionResultDTO{Error: "not paired"}
 	}
-	return true
+	if err := h.ToggleFavourite(roomID); err != nil {
+		return ActionResultDTO{Error: err.Error()}
+	}
+	return ActionResultDTO{Success: true}
 }
 
 // StartupEnabled reports whether Wisp is registered to start on login.
@@ -432,8 +514,8 @@ func (s *WispService) LogPath() string { return logFilePath }
 // ColourPresets returns the shared preset list for tray + window.
 func (s *WispService) ColourPresets() []ColourPresetDTO {
 	out := make([]ColourPresetDTO, 0, len(hue.ColourPresets))
-	for _, p := range hue.ColourPresets {
-		out = append(out, ColourPresetDTO{Name: p.Name, Hex: p.Hex()})
+	for _, preset := range hue.ColourPresets {
+		out = append(out, ColourPresetDTO{Name: preset.Name, Hex: preset.Hex()})
 	}
 	return out
 }

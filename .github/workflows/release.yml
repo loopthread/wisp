@@ -3,12 +3,13 @@ name: Release
 # Stable releases per the Loopthread release contract
 # (loopthread/.github/docs/release-contract.md): tag vX.Y.Z ->
 # build every target -> shared publish.yml (channel: stable).
-# Tags are created by release-please; never push them by hand.
+# Merge the release-please PR first; a maintainer then pushes vX.Y.Z.
 
 on:
   push:
-    tags: ["v*"]
-    tags-ignore: ["v*-unstable.*"]
+    tags:
+      - "v*"
+      - "!v*-unstable.*"
 
 permissions:
   contents: write
@@ -26,7 +27,10 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib, re, sys
           tag = os.environ["TAG"]
-          want = tag.lstrip("v")
+          if not re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag):
+              print(f"::error::stable tag {tag!r} must have the form vX.Y.Z")
+              sys.exit(1)
+          want = tag[1:]
           errs = []
           def check(label, got):
               if got != want:
@@ -37,6 +41,8 @@ jobs:
           check("build/config.yml info.version", m.group(1) if m else None)
           check("frontend/package.json version",
                 json.loads(pathlib.Path("frontend/package.json").read_text())["version"])
+          check(".release-please-manifest.json",
+                json.loads(pathlib.Path(".release-please-manifest.json").read_text()).get("."))
           if errs:
               for e in errs:
                   print(f"::error::{e}")

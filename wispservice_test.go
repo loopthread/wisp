@@ -1,0 +1,146 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zalando/go-keyring"
+	"wisp/internal/hue"
+	"wisp/internal/store"
+)
+
+func isolateServiceConfig(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+}
+
+func TestGetStateUsesCachedBridgeIdentity(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	service := NewWispService()
+	service.setHub(hub)
+	service.setBridgeIdentity("bridge.local", "bridge-1")
+	state := service.GetState()
+	if !state.Paired || state.Bridge == nil || state.Bridge.Host != "bridge.local" || state.Bridge.BridgeID != "bridge-1" {
+		t.Fatalf("unexpected bridge identity: %+v", state.Bridge)
+	}
+	if len(state.Rooms) != 1 || len(state.Lights) != 1 {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+}
+
+func TestPairStoresCertificatePinAndBootstraps(t *testing.T) {
+	isolateServiceConfig(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`[{"success":{"username":"application-key"}}]`))
+	}))
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "https://")
+
+	service := NewWispService()
+	var gotHost, gotID, gotFingerprint string
+	service.OnPaired = func(host, bridgeID, fingerprint string) error {
+		gotHost, gotID, gotFingerprint = host, bridgeID, fingerprint
+		return nil
+	}
+	result := service.Pair(host, "bridge-1")
+	if !result.Success {
+		t.Fatalf("Pair failed: %s", result.Error)
+	}
+	if gotHost != host || gotID != "bridge-1" || gotFingerprint != hue.CertificateFingerprint(server.Certificate()) {
+		t.Fatalf("unexpected bootstrap arguments: %q %q %q", gotHost, gotID, gotFingerprint)
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BridgeHost != host || cfg.BridgeID != "bridge-1" || cfg.CertFingerprint != gotFingerprint {
+		t.Fatalf("unexpected saved config: %+v", cfg)
+	}
+	if key, err := store.LoadKey("bridge-1"); err != nil || key != "application-key" {
+		t.Fatalf("LoadKey = %q, %v", key, err)
+	}
+}
+
+func TestForgetClearsBridgeAndInvokesTeardown(t *testing.T) {
+	isolateServiceConfig(t)
+	cfg := &store.Config{
+		BridgeHost:       "bridge.local",
+		BridgeID:         "bridge-1",
+		CertFingerprint:  "pin",
+		DefaultRoomID:    "room-1",
+		FavouriteRoomIDs: []string{"room-1"},
+	}
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveKey("bridge-1", "application-key"); err != nil {
+		t.Fatal(err)
+	}
+	service := NewWispService()
+	service.setHub(NewHub(nil, cfg))
+	tornDown := false
+	service.OnForgotten = func() { tornDown = true }
+	result := service.Forget()
+	if !result.Success {
+		t.Fatalf("Forget failed: %s", result.Error)
+	}
+	if !tornDown || service.hub() != nil {
+		t.Fatal("Forget did not tear down live control")
+	}
+	saved, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.BridgeHost != "" || saved.BridgeID != "" || saved.CertFingerprint != "" || saved.DefaultRoomID != "" || len(saved.FavouriteRoomIDs) != 0 {
+		t.Fatalf("config was not cleared: %+v", saved)
+	}
+	if _, err := store.LoadKey("bridge-1"); err == nil {
+		t.Fatal("application key still exists after Forget")
+	}
+}
+
+func TestSetDefaultRoomPropagatesPersistenceFailure(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", blocker)
+	t.Setenv("HOME", blocker)
+	t.Setenv("APPDATA", blocker)
+	hub := NewHub(nil, &store.Config{})
+	hub.rooms = []hue.Room{{ID: "room-1"}}
+	if err := hub.SetDefaultRoom("room-1"); err == nil {
+		t.Fatal("expected config persistence error")
+	}
+}
+
+func TestPairReportsBootstrapFailure(t *testing.T) {
+	isolateServiceConfig(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"success":{"username":"application-key"}}]`))
+	}))
+	t.Cleanup(server.Close)
+	service := NewWispService()
+	service.OnPaired = func(string, string, string) error { return errors.New("boom") }
+	result := service.Pair(strings.TrimPrefix(server.URL, "https://"), "bridge-1")
+	if result.Success || !strings.Contains(result.Error, "boom") {
+		t.Fatalf("expected bootstrap failure, got %+v", result)
+	}
+}

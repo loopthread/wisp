@@ -58,8 +58,9 @@ Baseline: `0.1.0` everywhere.
    updater is added (Wails v3 updater is the candidate), it must read
    `manifest.json`, select assets by exact contract name, verify
    sha256/size, and compare SemVer — in the same change as its workflow.
-2. **No Docker, no mobile.** Desktop only (`§2` Docker and `§7` mobile
-   version codes are N/A).
+2. **No Docker, no mobile.** Desktop only: Linux, Windows, and macOS
+   (`§2` Docker and `§7` mobile version codes are N/A; the Android/iOS
+   Wails scaffolding has been removed).
 3. **Windows/macOS CI unproven.** Release builds run on native GitHub
    runners via `.github/actions/build-wisp`; until the first successful
    runs, treat those two matrix legs as best-effort and fix failures

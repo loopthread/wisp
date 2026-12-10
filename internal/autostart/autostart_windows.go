@@ -27,7 +27,7 @@ func platformEnable(exe string) error {
 		return fmt.Errorf("open Run key: %w", err)
 	}
 	defer k.Close()
-	return k.SetStringValue(valueName, fmt.Sprintf("%q", exe))
+	return k.SetStringValue(valueName, `"`+exe+`"`)
 }
 
 func platformDisable() error {

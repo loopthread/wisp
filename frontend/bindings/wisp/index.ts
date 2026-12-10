@@ -10,6 +10,7 @@ export type {
     ActionResultDTO,
     BridgeDTO,
     ColourPresetDTO,
+    DiscoverResultDTO,
     DiscoveredDTO,
     LightDTO,
     PatchDTO,

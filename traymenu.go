@@ -50,7 +50,7 @@ func roomStateLabel(st RoomState) string {
 	return "on"
 }
 
-func nearestIndexPresetBrighness(b float64) int {
+func nearestIndexPresetBrightness(b float64) int {
 	best := 0
 	bestD := math.Inf(1)
 	for i, p := range hue.BrightnessPresets {
@@ -65,16 +65,16 @@ func nearestIndexPresetBrighness(b float64) int {
 // It is rebuilt (SetMenu) on every debounced state change, so checked
 // states are computed fresh here — no reliance on native radio groups.
 func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *application.Menu {
-	hub.EnsureRefreshed()
 	menu := app.NewMenu()
 	rooms := hub.Rooms()
 	defRoom, hasDef := hub.DefaultRoom()
+	connected := hub.Connected()
 
 	// Header: default room + connection status.
 	switch {
 	case !hasDef:
 		menu.Add("Wisp — no rooms found").SetEnabled(false)
-	case !hub.Connected():
+	case !connected:
 		menu.Add(fmt.Sprintf("%s · reconnecting…", defRoom.Metadata.Name)).SetEnabled(false)
 	default:
 		menu.Add(fmt.Sprintf("%s · %s", defRoom.Metadata.Name, roomStateLabel(hub.StateOf(defRoom)))).SetEnabled(false)
@@ -88,7 +88,7 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 		if st.On {
 			verb = "Turn off"
 		}
-		menu.AddCheckbox(fmt.Sprintf("%s %s", verb, defRoom.Metadata.Name), st.On).
+		menu.AddCheckbox(fmt.Sprintf("%s %s", verb, defRoom.Metadata.Name), st.On).SetEnabled(connected).
 			OnClick(func(*application.Context) {
 				if err := hub.ToggleRoom(defRoom.ID); err != nil {
 					log.Printf("wisp: toggle default room: %v", err)
@@ -104,7 +104,6 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 			favs = append(favs, r)
 		}
 	}
-	connected := hub.Connected()
 	for _, room := range favs {
 		st := hub.StateOf(room)
 		item := menu.AddCheckbox("★ "+room.Metadata.Name, st.On).SetEnabled(connected)
@@ -140,7 +139,7 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 
 			if dim {
 				briMenu := sub.AddSubmenu("Brightness")
-				cur := nearestIndexPresetBrighness(st.Brightness)
+				cur := nearestIndexPresetBrightness(st.Brightness)
 				for i, p := range hue.BrightnessPresets {
 					pct := p
 					item := briMenu.AddRadio(fmt.Sprintf("%.0f%%", p), i == cur).SetEnabled(connected)
@@ -179,8 +178,8 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 					preset := preset
 					item := colorMenu.Add(preset.Name).SetEnabled(connected)
 					item.OnClick(func(*application.Context) {
-						x, y := hue.RGBToXY(preset.R, preset.G, preset.B, "C")
-						if err := hub.SetRoom(roomID, hue.ColorPatch(x, y, "C")); err != nil {
+						x, y := hue.RGBToXY(preset.R, preset.G, preset.B, roomGamut(hub, roomID))
+						if err := hub.SetRoom(roomID, hue.ColorPatch(x, y, roomGamut(hub, roomID))); err != nil {
 							log.Printf("wisp: set colour: %v", err)
 						}
 					})
@@ -189,21 +188,30 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 
 			sub.AddSeparator()
 			favItem := sub.AddCheckbox("★ Favourite", hub.IsFavourite(roomID))
-			favItem.OnClick(func(*application.Context) { hub.ToggleFavourite(roomID) })
+			favItem.OnClick(func(*application.Context) {
+				if err := hub.ToggleFavourite(roomID); err != nil {
+					log.Printf("wisp: toggle favourite %s: %v", roomID, err)
+				}
+			})
 			defItem := sub.AddCheckbox("Default room", isDef)
-			defItem.OnClick(func(*application.Context) { hub.SetDefaultRoom(roomID) })
+			defItem.OnClick(func(*application.Context) {
+				if err := hub.SetDefaultRoom(roomID); err != nil {
+					log.Printf("wisp: set default room %s: %v", roomID, err)
+				}
+			})
 		}
 		menu.AddSeparator()
 	}
 
 	// Master actions.
-	menu.Add("All lights on").SetEnabled(connected && len(rooms) > 0).
+	hasLights := len(rooms) > 0 || len(hub.Lights()) > 0
+	menu.Add("All lights on").SetEnabled(connected && hasLights).
 		OnClick(func(*application.Context) {
 			if err := hub.SetAll(true); err != nil {
 				log.Printf("wisp: all on: %v", err)
 			}
 		})
-	menu.Add("All lights off").SetEnabled(connected && len(rooms) > 0).
+	menu.Add("All lights off").SetEnabled(connected && hasLights).
 		OnClick(func(*application.Context) {
 			if err := hub.SetAll(false); err != nil {
 				log.Printf("wisp: all off: %v", err)

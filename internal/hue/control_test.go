@@ -1,6 +1,7 @@
 package hue
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -21,7 +22,7 @@ func TestSetLightSendsPatch(t *testing.T) {
 	})
 	patch := BrightnessPatch(42)
 	patch.On = &OnOff{On: true}
-	if err := client.SetLight("light-9", patch); err != nil {
+	if err := client.SetLight(context.Background(), "light-9", patch); err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != "/clip/v2/resource/light/light-9" {
@@ -45,7 +46,7 @@ func TestSetGroupedLightPath(t *testing.T) {
 		gotPath = r.URL.Path
 		_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
 	})
-	if err := client.SetGroupedLight("grp-1", MirekPatch(370)); err != nil {
+	if err := client.SetGroupedLight(context.Background(), "grp-1", MirekPatch(370)); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(gotPath, "/clip/v2/resource/grouped_light/grp-1") {
