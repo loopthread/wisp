@@ -48,8 +48,10 @@ Non-negotiables (short form; contract wins):
 | `frontend/package.json` | `version` |
 | `.release-please-manifest.json` | `"."` |
 
-Configured by `release-please-config.json` (generic extra-files regexes).
-Baseline: `0.1.0` everywhere.
+Configured by `release-please-config.json` (annotation and JSONPath
+extra-files). Shipped manifests baseline at `0.1.0`. The release-please
+manifest records the last released version; before the first release it
+is `0.0.0`, so release-please proposes `0.1.0` rather than `0.2.0`.
 
 ### Documented exceptions to the contract
 
