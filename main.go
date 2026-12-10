@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -185,10 +186,19 @@ func main() {
 		},
 	})
 
+	winW, winH := 860, 600
+	if v, err := strconv.Atoi(os.Getenv("WISP_WINDOW_WIDTH")); err == nil && v > 0 {
+		winW = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("WISP_WINDOW_HEIGHT")); err == nil && v > 0 {
+		winH = v
+	}
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Wisp",
-		Width:            860,
-		Height:           600,
+		Width:            winW,
+		Height:           winH,
+		MinWidth:         480,
+		MinHeight:        420,
 		BackgroundColour: application.NewRGB(10, 12, 18),
 		URL:              "/",
 	})

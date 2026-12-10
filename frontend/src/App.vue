@@ -271,11 +271,12 @@ onMounted(async () => {
         </div>
 
         <h3>Lights</h3>
+        <div class="lights-grid">
         <div v-for="(l, idx) in roomLights(selectedRoom)" :key="l.ID" class="light-card"
           :style="{ animationDelay: Number(idx) * 70 + 'ms' }">
           <div class="light-head">
             <span class="dot" :class="{ on: l.On }"></span>
-            <span class="lname">{{ l.Name }}</span>
+            <span class="lname" :title="l.Name">{{ l.Name }}</span>
             <button class="mini" @click="patchLight(l.ID, { HasOn: true, On: !l.On })">
               {{ l.On ? 'Off' : 'On' }}
             </button>
@@ -299,6 +300,7 @@ onMounted(async () => {
               @change="patchLightRGB(l.ID, ($event.target as HTMLInputElement).value)" />
           </div>
         </div>
+        </div>
         <p v-if="roomLights(selectedRoom).length === 0" class="dim">No lights in this room.</p>
 
         <template v-if="ungrouped.length">
@@ -306,7 +308,7 @@ onMounted(async () => {
           <ul class="lights">
             <li v-for="l in ungrouped" :key="l.ID">
               <span class="dot" :class="{ on: l.On }"></span>
-              <span class="lname">{{ l.Name }}</span>
+              <span class="lname" :title="l.Name">{{ l.Name }}</span>
               <button class="mini" @click="patchLight(l.ID, { HasOn: true, On: !l.On })">
                 {{ l.On ? 'Off' : 'On' }}
               </button>
@@ -320,15 +322,18 @@ onMounted(async () => {
 
 <style>
 .poc {
-  min-height: 100vh;
-  padding: 1.6rem 2rem;
+  height: 100dvh;
+  box-sizing: border-box;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  padding: clamp(1rem, 3vh, 1.6rem) clamp(1rem, 3vw, 2.25rem);
   background:
     radial-gradient(560px 360px at 18% 0%, rgba(255, 190, 110, 0.12), transparent 70%),
     #0a0c12;
   color: #e8eaf0;
   font-family: system-ui, sans-serif;
 }
-.head { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.2rem; }
+.head { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.2rem; flex: none; min-width: 0; }
 .orb {
   width: 46px; height: 46px; border-radius: 50%; flex: none;
   background: radial-gradient(circle at 42% 38%, #fff6e8, #ffbe6e 55%, rgba(255, 170, 80, 0.25) 75%, transparent 78%);
@@ -342,7 +347,7 @@ h3 { margin: 1.4rem 0 0.4rem; font-size: 1.05rem; }
 .dim { opacity: 0.65; font-size: 0.92rem; }
 .small { font-size: 0.82rem; }
 .error { color: #ff9d8a; }
-.panel { max-width: 34rem; }
+.panel { max-width: 36rem; width: 100%; margin-inline: auto; }
 button {
   padding: 0.42rem 1rem; border-radius: 999px;
   border: 1px solid rgba(255, 190, 110, 0.5);
@@ -362,11 +367,19 @@ button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
   background: rgba(255, 255, 255, 0.03); font-size: 0.95rem;
 }
 .bridges li span { display: block; margin-top: 0.15rem; }
-.layout { display: flex; gap: 1.6rem; align-items: flex-start; }
-.rail { width: 230px; flex: none; display: flex; flex-direction: column; gap: 0.4rem; }
+.layout {
+  display: flex; flex: 1; min-height: 0; width: 100%;
+  gap: clamp(1rem, 2.5vw, 1.8rem);
+}
+.rail {
+  flex: 0 1 250px; min-width: 190px; max-width: 290px;
+  display: flex; flex-direction: column; gap: 0.4rem;
+  min-height: 0; overflow-y: auto; padding-right: 0.25rem;
+  scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
 .bridge-line { margin-bottom: 0.4rem; }
 .room-btn {
-  display: flex; align-items: center; gap: 0.55rem; width: 100%;
+  display: flex; align-items: center; gap: 0.55rem; width: 100%; min-width: 0;
   padding: 0.5rem 0.8rem; border-radius: 10px; text-align: left;
   border: 1px solid transparent; color: #e8eaf0; background: transparent;
   transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
@@ -374,7 +387,10 @@ button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
 .room-btn:active { transform: scale(0.98); }
 .room-btn:hover { background: rgba(255, 255, 255, 0.05); }
 .room-btn.active { border-color: rgba(255, 190, 110, 0.45); background: rgba(255, 190, 110, 0.08); }
-.room-name { flex: 1; }
+.room-name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .chip {
   font-size: 0.68rem; padding: 0.08rem 0.45rem; border-radius: 999px;
   border: 1px solid rgba(255, 190, 110, 0.5); color: #ffcf99;
@@ -385,13 +401,13 @@ button.mini { padding: 0.18rem 0.7rem; font-size: 0.82rem; }
 .check input { accent-color: #ffbe6e; width: 16px; height: 16px; }
 .logline { overflow-wrap: anywhere; line-height: 1.45; }
 .pane {
-  flex: 1; min-width: 0; max-width: 560px;
-  max-height: calc(100vh - 150px); overflow-y: auto; padding-right: 0.6rem;
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  overflow-y: auto; padding-right: 0.6rem;
   animation: wisp-enter 0.35s ease both;
   scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
-.pane-head { display: flex; justify-content: space-between; align-items: center; }
-.row-btns { display: flex; gap: 0.4rem; margin: 0.4rem 0 0.8rem; }
+.pane-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem 0.75rem; }
+.row-btns { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.4rem 0 0.8rem; }
 .ctl { display: block; margin: 0.9rem 0; }
 .ctl span { display: block; margin-bottom: 0.3rem; opacity: 0.85; }
 input[type='range'] {
@@ -425,7 +441,7 @@ input[type='range']::-moz-range-progress { height: 6px; border-radius: 999px; ba
 .swatch:active { transform: scale(0.94); }
 .light-card {
   border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px;
-  padding: 0.7rem 0.9rem; margin-bottom: 0.6rem; background: rgba(255, 255, 255, 0.02);
+  padding: 0.7rem 0.9rem; margin: 0; background: rgba(255, 255, 255, 0.02);
   animation: wisp-enter 0.45s ease both;
   transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
 }
@@ -434,14 +450,21 @@ input[type='range']::-moz-range-progress { height: 6px; border-radius: 999px; ba
   background: rgba(255, 255, 255, 0.045);
   transform: translateY(-1px);
 }
-.light-head { display: flex; align-items: center; gap: 0.6rem; }
+.lights-grid {
+  display: grid; gap: 0.7rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+}
+.light-head { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
 .lights li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; }
 .dot {
   width: 10px; height: 10px; border-radius: 50%; flex: none; background: #4a4f5c;
   transition: background 0.3s ease, box-shadow 0.3s ease;
 }
 .dot.on { background: #ffbe6e; animation: dot-pulse 2.4s ease-in-out infinite; }
-.lname { flex: 1; min-width: 6rem; }
+.lname {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 input[type='color'] {
   -webkit-appearance: none; appearance: none;
   width: 34px; height: 34px; padding: 0; border-radius: 50%;
@@ -496,6 +519,48 @@ input[type='color']::-moz-color-swatch { border: none; border-radius: 50%; }
 .pane::-webkit-scrollbar-track { background: transparent; }
 button:focus-visible, input:focus-visible {
   outline: 2px solid rgba(255, 190, 110, 0.75); outline-offset: 2px;
+}
+
+/* Responsive layout: fluid at every window size, nothing clips.
+   Narrow windows stack the rail on top as wrapping chips; the pane
+   keeps its own internal scroll at all heights. */
+@media (max-width: 760px) {
+  .layout { flex-direction: column; gap: 1rem; }
+  .rail {
+    flex: 0 0 auto; width: 100%; max-width: none; min-width: 0;
+    flex-direction: row; flex-wrap: wrap; align-items: center;
+    overflow: visible; padding-right: 0;
+  }
+  .rail > p { width: 100%; margin: 0; }
+  .bridge-line { width: 100%; margin: 0; }
+  .room-btn { width: auto; flex: 0 1 auto; }
+  .rail-actions { margin-top: 0.2rem; }
+  .prefs { width: 100%; margin-top: 0.7rem; }
+  .pane { padding-right: 0.35rem; }
+}
+
+@media (max-width: 480px) {
+  .poc { padding: 0.9rem; }
+  .head { gap: 0.7rem; margin-bottom: 0.8rem; }
+  .orb { width: 38px; height: 38px; }
+  h1 { font-size: 1.45rem; }
+  .tag { font-size: 0.85rem; }
+  .pane-head h2 { font-size: 1.1rem; }
+  .room-btn { padding: 0.42rem 0.6rem; font-size: 0.9rem; }
+  .swatch { width: 28px; height: 28px; }
+  button { padding: 0.4rem 0.8rem; }
+  .light-card { padding: 0.6rem 0.75rem; }
+}
+
+@media (max-height: 560px) {
+  .head { margin-bottom: 0.6rem; }
+  h1 { font-size: 1.35rem; }
+  .orb { width: 34px; height: 34px; }
+  .prefs { margin-top: 0.7rem; }
+}
+
+@media (min-width: 1200px) {
+  .lights-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
