@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Wisp
+Comment=Philips Hue tray control
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/wisp %u
+Terminal=false
+Type=Application
+Icon=wisp
+Categories=Utility;
+StartupWMClass=wisp
+
+ 

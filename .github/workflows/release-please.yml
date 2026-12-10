@@ -1,0 +1,21 @@
+name: Release please
+
+# Version bumps/changelog/tags via the shared release-please wrapper.
+# Merge its release PR; never hand-bump versions or push tags.
+# Requires the RELEASE_TOKEN secret (PAT or GitHub App token) for CI to
+# run on the release PR; without it the wrapper falls back to
+# GITHUB_TOKEN and downstream workflows will not trigger on that PR.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    uses: loopthread/.github/.github/workflows/release-please.yml@main
+    secrets:
+      token: ${{ secrets.RELEASE_TOKEN }}

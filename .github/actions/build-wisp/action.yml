@@ -1,0 +1,106 @@
+name: Build Wisp
+description: >-
+  Stamp the given version into every version manifest, build Wisp with
+  Wails, package bin/ as wisp-<version>-<target>.tar.gz, and upload it
+  as a release-<target> artifact for the shared publish workflow.
+  The caller must check out the repository first.
+
+inputs:
+  version:
+    description: Version to stamp (leading v optional)
+    required: true
+    type: string
+  target:
+    description: Asset target suffix, e.g. linux-x86_64
+    required: true
+    type: string
+
+runs:
+  using: composite
+  steps:
+    - name: Stamp version into manifests
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        python3 - <<'PY'
+        import os, pathlib, re
+        v = os.environ["VERSION"].lstrip("v")
+        p = pathlib.Path("main.go")
+        s = p.read_text()
+        s2 = re.sub(r'var appVersion = "[^"]*"', f'var appVersion = "{v}"', s, count=1)
+        assert s2 != s, "appVersion stamp failed in main.go"
+        p.write_text(s2)
+        p = pathlib.Path("build/config.yml")
+        s = p.read_text()
+        s2 = re.sub(r'(?m)^(\s*version:\s*")[^"]+(")', rf'\g<1>{v}\g<2>', s, count=1)
+        assert s2 != s, "version stamp failed in build/config.yml"
+        p.write_text(s2)
+        p = pathlib.Path("frontend/package.json")
+        s = p.read_text()
+        s2 = re.sub(r'"version": "[^"]+"', f'"version": "{v}"', s, count=1)
+        assert s2 != s, "version stamp failed in frontend/package.json"
+        p.write_text(s2)
+        print(f"stamped version {v}")
+        PY
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+
+    - name: Set up pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: 12.26.0
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: frontend/pnpm-lock.yaml
+
+    - name: Install Linux dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+
+    - name: Install Wails CLI
+      shell: bash
+      run: |
+        go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Generate bindings
+      shell: bash
+      run: wails3 generate bindings
+
+    - name: Build
+      shell: bash
+      run: |
+        if [ -d "/c/msys64/mingw64/bin" ]; then
+          export PATH="/c/msys64/mingw64/bin:$PATH"
+        fi
+        wails3 build
+
+    - name: Package asset
+      id: package
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        v="${VERSION#v}"
+        asset="wisp-${v}-${TARGET}.tar.gz"
+        tar -czf "$asset" -C bin .
+        echo "asset=$asset" >> "$GITHUB_OUTPUT"
+        ls -lh "$asset"
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-${{ inputs.target }}
+        path: ${{ steps.package.outputs.asset }}

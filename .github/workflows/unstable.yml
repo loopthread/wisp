@@ -1,0 +1,66 @@
+name: Unstable
+
+# Unstable channel per the Loopthread release contract: every push to
+# main rebuilds the single moving `unstable` prerelease (never latest),
+# stamped v<base>-unstable.<YYYYMMDD>.<short-sha> by the shared action.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unstable
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: base
+        run: |
+          base=$(python3 -c "import re,pathlib;print(re.search(r'var appVersion = \"([^\"]+)\"', pathlib.Path('main.go').read_text()).group(1))")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "base version: $base"
+      - id: version
+        uses: loopthread/.github/.github/actions/unstable-version@main
+        with:
+          base-version: ${{ steps.base.outputs.base }}
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: windows-latest
+            target: windows-amd64
+          - os: macos-latest
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/build-wisp
+        with:
+          version: ${{ needs.version.outputs.version }}
+          target: ${{ matrix.target }}
+
+  publish:
+    needs: [version, build]
+    permissions:
+      contents: write
+    uses: loopthread/.github/.github/workflows/publish.yml@main
+    with:
+      app: wisp
+      channel: unstable
+      version: ${{ needs.version.outputs.version }}
+      artifact-pattern: release-*

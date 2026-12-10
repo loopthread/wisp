@@ -1,0 +1,16 @@
+name: PR title
+
+# Conventional Commits check on PR titles (squash-merge commit messages
+# feed release-please version derivation). Require this check in branch
+# protection on main.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  pr-title:
+    uses: loopthread/.github/.github/workflows/pr-title.yml@main

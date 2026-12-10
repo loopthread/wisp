@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schema.json",
+  "packages": {
+    ".": {
+      "release-type": "go",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "main.go",
+          "regex": "var appVersion = \"(?P<version>[^\"]+)\""
+        },
+        {
+          "type": "generic",
+          "path": "build/config.yml",
+          "regex": "version: \"(?P<version>[^\"]+)\""
+        },
+        {
+          "type": "generic",
+          "path": "frontend/package.json",
+          "regex": "\"version\": \"(?P<version>[^\"]+)\""
+        }
+      ]
+    }
+  }
+}

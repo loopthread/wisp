@@ -1,0 +1,77 @@
+name: Release
+
+# Stable releases per the Loopthread release contract
+# (loopthread/.github/docs/release-contract.md): tag vX.Y.Z ->
+# build every target -> shared publish.yml (channel: stable).
+# Tags are created by release-please; never push them by hand.
+
+on:
+  push:
+    tags: ["v*"]
+    tags-ignore: ["v*-unstable.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tag must match every version manifest
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+          tag = os.environ["TAG"]
+          want = tag.lstrip("v")
+          errs = []
+          def check(label, got):
+              if got != want:
+                  errs.append(f"{label}: {got!r} != tag {want!r}")
+          m = re.search(r'var appVersion = "([^"]+)"', pathlib.Path("main.go").read_text())
+          check("main.go appVersion", m.group(1) if m else None)
+          m = re.search(r'(?m)^\s*version:\s*"([^"]+)"', pathlib.Path("build/config.yml").read_text())
+          check("build/config.yml info.version", m.group(1) if m else None)
+          check("frontend/package.json version",
+                json.loads(pathlib.Path("frontend/package.json").read_text())["version"])
+          if errs:
+              for e in errs:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print(f"all version manifests match {tag}")
+          PY
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: windows-latest
+            target: windows-amd64
+          - os: macos-latest
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/build-wisp
+        with:
+          version: ${{ github.ref_name }}
+          target: ${{ matrix.target }}
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    uses: loopthread/.github/.github/workflows/publish.yml@main
+    with:
+      app: wisp
+      channel: stable
+      version: ${{ github.ref_name }}
+      artifact-pattern: release-*
