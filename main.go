@@ -24,8 +24,7 @@ import (
 	"wisp/internal/tray"
 )
 
-// x-release-please-version (release-please keeps this in sync with the tag)
-var appVersion = "0.1.0"
+var appVersion = "0.1.0" // x-release-please-version
 
 var logFilePath string
 

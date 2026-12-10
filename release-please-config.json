@@ -7,18 +7,16 @@
       "extra-files": [
         {
           "type": "generic",
-          "path": "main.go",
-          "regex": "var appVersion = \"(?P<version>[^\"]+)\""
+          "path": "main.go"
         },
         {
           "type": "generic",
-          "path": "build/config.yml",
-          "regex": "version: \"(?P<version>[^\"]+)\""
+          "path": "build/config.yml"
         },
         {
-          "type": "generic",
+          "type": "json",
           "path": "frontend/package.json",
-          "regex": "\"version\": \"(?P<version>[^\"]+)\""
+          "jsonpath": "$.version"
         }
       ]
     }
