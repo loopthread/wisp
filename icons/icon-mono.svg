@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg role="img" aria-label="Wisp (monochrome)" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <title>Wisp (monochrome)</title>
+  <desc>Single-colour Wisp mark for trays, menus and tinting.</desc>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="wisp_body" data-name="wisp body" d="M256 479.44 C320.98 479.44 372.28 420.16 372.28 358.6 C372.28 306.16 340.49 249.16 316.3 208.12 C291.64 164.8 274.44 98.68 290.2 34.84 C265.32 98.68 227.8 164.8 197.74 208.12 C171.77 249.16 139.72 306.16 139.72 358.6 C139.72 420.16 191.02 479.44 256 479.44 Z" fill="#ffffff"/>
+  </g>
+</svg>
