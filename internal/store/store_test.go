@@ -13,11 +13,17 @@ import (
 
 func isolateConfigDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	t.Setenv("HOME", dir)
-	t.Setenv("APPDATA", dir)
-	return filepath.Join(dir, appDirName)
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("HOME", root)
+	t.Setenv("APPDATA", root)
+	// Resolve through platform rules: macOS uses
+	// ~/Library/Application Support rather than XDG_CONFIG_HOME.
+	dir, err := ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestConfigRoundTripAndClone(t *testing.T) {
