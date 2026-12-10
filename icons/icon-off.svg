@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg role="img" aria-label="Wisp (lights off)" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="radial-gradient-1" cx="256" cy="297.04" r="273.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5a6180" stop-opacity="0.07"/>
+      <stop offset="0.55" stop-color="#5a6180" stop-opacity="0.043"/>
+      <stop offset="1" stop-color="#5a6180" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-2" cx="256" cy="317.56" r="239.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a9b4cc" stop-opacity="0.22"/>
+      <stop offset="0.35" stop-color="#7d89a6" stop-opacity="0.12"/>
+      <stop offset="0.7" stop-color="#585f7a" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#4a5068" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-3" cx="256" cy="401.92" r="319.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c6cfe2"/>
+      <stop offset="0.2" stop-color="#a7b2c9"/>
+      <stop offset="0.42" stop-color="#8894ae"/>
+      <stop offset="0.62" stop-color="#6e7994"/>
+      <stop offset="0.8" stop-color="#5a647e"/>
+      <stop offset="1" stop-color="#454c63"/>
+    </radialGradient>
+    <radialGradient id="radial-gradient-4" cx="256" cy="399.64" r="52.44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="0.5" stop-color="#e7edfa" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#c9d2e4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <title>Wisp (lights off)</title>
+  <desc>Wisp app icon, idle/lights-off state.</desc>
+  <g id="Layer_1" data-name="Layer 1">
+    <circle id="aura" cx="256" cy="297.04" r="273.6" fill="url(#radial-gradient-1)"/>
+    <circle id="halo" cx="256" cy="317.56" r="239.4" fill="url(#radial-gradient-2)"/>
+    <path id="wisp_body" data-name="wisp body" d="M256 479.44 C320.98 479.44 372.28 420.16 372.28 358.6 C372.28 306.16 340.49 249.16 316.3 208.12 C291.64 164.8 274.44 98.68 290.2 34.84 C265.32 98.68 227.8 164.8 197.74 208.12 C171.77 249.16 139.72 306.16 139.72 358.6 C139.72 420.16 191.02 479.44 256 479.44 Z" fill="url(#radial-gradient-3)"/>
+    <ellipse id="core" cx="256" cy="399.64" rx="47.88" ry="52.44" fill="url(#radial-gradient-4)"/>
+  </g>
+</svg>
