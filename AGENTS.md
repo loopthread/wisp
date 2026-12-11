@@ -12,7 +12,7 @@ Wisp follows the Loopthread shared release contract. **Normative rules:**
 (local checkout: `~/Projects/repos/dotgithub`). If this file and the
 contract disagree, the contract wins — unless an explicit exception is
 documented below. Never invent a per-project release scheme; fix shared
-logic in `loopthread/.github` by branch + PR.
+logic in `loopthread/workflows` by branch + PR.
 
 | Thing | Where |
 |---|---|
