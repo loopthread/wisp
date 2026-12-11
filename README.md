@@ -1,3 +1,7 @@
+<p>
+  <img src="icons/icon.svg" alt="Wisp icon" width="88" height="88" />
+</p>
+
 # Wisp
 
 A small cross-platform system-tray app for controlling Philips Hue lights.
