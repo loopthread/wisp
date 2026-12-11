@@ -1,7 +1,7 @@
 name: Release
 
-# Stable releases per the Loopthread release contract
-# (loopthread/.github/docs/release-contract.md): tag vX.Y.Z ->
+# Stable releases per the Loopthread release contract:
+# tag vX.Y.Z ->
 # build every target -> shared publish.yml (channel: stable).
 # Merge the release-please PR first; a maintainer then pushes vX.Y.Z.
 
