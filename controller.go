@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ type Hub struct {
 	lights          map[string]hue.Light
 	devices         map[string]hue.Device
 	grouped         map[string]hue.GroupedLight
+	roomMaster      map[string]RoomMaster
 	reachable       bool
 	streamConnected bool
 	refreshed       bool
@@ -47,13 +49,14 @@ func NewHub(client *hue.Client, cfg *store.Config) *Hub {
 		cfg = &store.Config{}
 	}
 	return &Hub{
-		client:    client,
-		lights:    map[string]hue.Light{},
-		devices:   map[string]hue.Device{},
-		grouped:   map[string]hue.GroupedLight{},
-		cfg:       cfg.Clone(),
-		notifyCh:  make(chan struct{}, 1),
-		refreshCh: make(chan struct{}, 1),
+		client:     client,
+		lights:     map[string]hue.Light{},
+		devices:    map[string]hue.Device{},
+		grouped:    map[string]hue.GroupedLight{},
+		roomMaster: map[string]RoomMaster{},
+		cfg:        cfg.Clone(),
+		notifyCh:   make(chan struct{}, 1),
+		refreshCh:  make(chan struct{}, 1),
 	}
 }
 
@@ -152,6 +155,9 @@ func (h *Hub) Refresh() error {
 		h.grouped = make(map[string]hue.GroupedLight, len(grouped))
 		for _, group := range grouped {
 			h.grouped[group.ID] = cloneGroupedLight(group)
+		}
+		for _, room := range h.rooms {
+			h.syncRoomMasterLocked(room)
 		}
 		h.reachable = true
 		h.refreshed = true
@@ -414,6 +420,11 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 			}
 		}
 	}
+	if changed {
+		for _, room := range h.rooms {
+			h.syncRoomMasterLocked(room)
+		}
+	}
 	if needsRefresh {
 		h.scheduleRefresh()
 	}
@@ -427,6 +438,7 @@ type HubSnapshot struct {
 	Lights           map[string]hue.Light
 	Devices          map[string]hue.Device
 	Grouped          map[string]hue.GroupedLight
+	RoomMaster       map[string]RoomMaster
 	Connected        bool
 	LastError        string
 	DefaultRoomID    string
@@ -442,6 +454,7 @@ func (h *Hub) Snapshot() HubSnapshot {
 		Lights:           make(map[string]hue.Light, len(h.lights)),
 		Devices:          make(map[string]hue.Device, len(h.devices)),
 		Grouped:          make(map[string]hue.GroupedLight, len(h.grouped)),
+		RoomMaster:       make(map[string]RoomMaster, len(h.roomMaster)),
 		Connected:        h.reachable && h.streamConnected,
 		LastError:        h.lastError,
 		DefaultRoomID:    h.cfg.DefaultRoomID,
@@ -455,6 +468,9 @@ func (h *Hub) Snapshot() HubSnapshot {
 	}
 	for id, group := range h.grouped {
 		snapshot.Grouped[id] = cloneGroupedLight(group)
+	}
+	for id, master := range h.roomMaster {
+		snapshot.RoomMaster[id] = cloneRoomMaster(master)
 	}
 	return snapshot
 }
@@ -565,6 +581,133 @@ func snapshotRoomLights(snapshot HubSnapshot, room hue.Room) []hue.Light {
 	return out
 }
 
+// RoomMaster is the room-level control state shown for a room. The
+// Bridge's grouped_light reports aggregates (brightness is the average of
+// the on-lights), so adopting it verbatim makes a single-light change drag
+// every room control. The master instead follows the member lights only
+// while they all agree (a room-wide command or scene); otherwise it is
+// updated only by room commands.
+type RoomMaster struct {
+	Brightness    float64
+	HasBrightness bool
+	Mirek         int
+	HasTemp       bool
+	Color         *hue.Color
+}
+
+func cloneRoomMaster(m RoomMaster) RoomMaster {
+	m.Color = cloneColor(m.Color)
+	return m
+}
+
+// applyMasterPatchLocked records a room-level command in the room's master
+// state so the room controls keep the value the user just chose. Callers
+// must hold h.mu.
+func (h *Hub) applyMasterPatchLocked(roomID string, patch hue.Patch) {
+	master := h.roomMaster[roomID]
+	if patch.Dimming != nil {
+		master.Brightness, master.HasBrightness = patch.Dimming.Brightness, true
+	}
+	if patch.ColorTemp != nil {
+		master.Mirek, master.HasTemp = patch.ColorTemp.Mirek, true
+	}
+	if patch.Color != nil {
+		color := *patch.Color
+		master.Color = &color
+	}
+	h.roomMaster[roomID] = master
+}
+
+// syncRoomMasterLocked reconciles one room's master controls with the
+// current Bridge state. Callers must hold h.mu.
+func (h *Hub) syncRoomMasterLocked(room hue.Room) {
+	group, ok := h.grouped[room.GroupedLightID()]
+	if !ok {
+		return
+	}
+	lights := h.roomLightsLocked(room)
+	master, exists := h.roomMaster[room.ID]
+	if !exists {
+		// Seed from the group so external state is visible on first load.
+		if group.Dimming != nil {
+			master.Brightness, master.HasBrightness = group.Dimming.Brightness, true
+		}
+		if group.ColorTemperature != nil && group.ColorTemperature.Mirek > 0 {
+			master.Mirek, master.HasTemp = group.ColorTemperature.Mirek, true
+		}
+		master.Color = cloneColor(group.Color)
+		h.roomMaster[room.ID] = master
+		return
+	}
+	if b, ok := commonBrightness(lights); ok {
+		master.Brightness, master.HasBrightness = b, true
+	}
+	if m, ok := commonMirek(lights); ok {
+		master.Mirek, master.HasTemp = m, true
+	}
+	if c, ok := commonColor(lights); ok {
+		master.Color = c
+	}
+	h.roomMaster[room.ID] = master
+}
+
+// commonBrightness returns the shared brightness when every dimmable light
+// agrees, so a mixed room is never mistaken for a room-wide state.
+func commonBrightness(lights []hue.Light) (float64, bool) {
+	var value float64
+	found := false
+	for _, light := range lights {
+		if light.Dimming == nil {
+			continue
+		}
+		if !found {
+			value, found = light.Dimming.Brightness, true
+			continue
+		}
+		if math.Abs(light.Dimming.Brightness-value) > 0.5 {
+			return 0, false
+		}
+	}
+	return value, found
+}
+
+func commonMirek(lights []hue.Light) (int, bool) {
+	var value int
+	found := false
+	for _, light := range lights {
+		if light.ColorTemperature == nil || light.ColorTemperature.Mirek <= 0 {
+			continue
+		}
+		if !found {
+			value, found = light.ColorTemperature.Mirek, true
+			continue
+		}
+		if light.ColorTemperature.Mirek != value {
+			return 0, false
+		}
+	}
+	return value, found
+}
+
+func commonColor(lights []hue.Light) (*hue.Color, bool) {
+	var value *hue.Color
+	for _, light := range lights {
+		if light.Color == nil {
+			continue
+		}
+		if value == nil {
+			value = cloneColor(light.Color)
+			continue
+		}
+		if value.GamutType != light.Color.GamutType ||
+			math.Abs(value.XY.X-light.Color.XY.X) > 0.0005 ||
+			math.Abs(value.XY.Y-light.Color.XY.Y) > 0.0005 {
+			return nil, false
+		}
+	}
+	return value, value != nil
+}
+
 // RoomState is a room's effective on/brightness/temp/colour.
 type RoomState struct {
 	On            bool
@@ -583,12 +726,19 @@ func (h *Hub) StateOf(room hue.Room) RoomState {
 func stateOfSnapshot(snapshot HubSnapshot, room hue.Room) RoomState {
 	lights := snapshotRoomLights(snapshot, room)
 	if group, ok := snapshot.Grouped[room.GroupedLightID()]; ok {
-		state := RoomState{On: group.On.On, Color: cloneColor(group.Color)}
-		if group.Dimming != nil {
+		state := RoomState{On: group.On.On}
+		if master, ok := snapshot.RoomMaster[room.ID]; ok {
+			state.Brightness, state.HasBrightness = master.Brightness, master.HasBrightness
+			state.Mirek, state.HasTemp = master.Mirek, master.HasTemp
+			state.Color = cloneColor(master.Color)
+		} else {
+			state.Color = cloneColor(group.Color)
+		}
+		if !state.HasBrightness && group.Dimming != nil {
 			state.HasBrightness = true
 			state.Brightness = group.Dimming.Brightness
 		}
-		if group.ColorTemperature != nil && group.ColorTemperature.Mirek > 0 {
+		if !state.HasTemp && group.ColorTemperature != nil && group.ColorTemperature.Mirek > 0 {
 			state.HasTemp = true
 			state.Mirek = group.ColorTemperature.Mirek
 		}
@@ -745,6 +895,9 @@ func (h *Hub) setRoom(ctx context.Context, roomID string, patch hue.Patch) error
 				errs = append(errs, err)
 			}
 		}
+		h.mu.Lock()
+		h.applyMasterPatchLocked(roomID, patch)
+		h.mu.Unlock()
 		return errors.Join(errs...)
 	}
 	if err := h.client.SetGroupedLight(ctx, groupID, patch); err != nil {
@@ -763,6 +916,7 @@ func (h *Hub) setRoom(ctx context.Context, roomID string, patch hue.Patch) error
 			h.lights[roomLight.ID] = current
 		}
 	}
+	h.applyMasterPatchLocked(roomID, patch)
 	h.mu.Unlock()
 	h.notify()
 	h.scheduleRefresh()

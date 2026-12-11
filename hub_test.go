@@ -118,9 +118,11 @@ func TestSetRoomMirrorsToLightsAndSchedulesRefresh(t *testing.T) {
 	if len(f.puts) != 1 || !strings.Contains(f.puts[0], `"brightness":50`) {
 		t.Fatalf("expected grouped brightness PUT, got %v", f.puts)
 	}
-	l, ok := hub.LightByID("light-1")
-	if !ok || l.Dimming == nil || l.Dimming.Brightness != 50 {
+	if l, ok := hub.LightByID("light-1"); !ok || l.Dimming == nil || l.Dimming.Brightness != 50 {
 		t.Fatalf("light should mirror room brightness 50, got %+v", l.Dimming)
+	}
+	if st := hub.StateOf(room); st.Brightness != 50 {
+		t.Fatalf("room master should be 50 after a room command, got %+v", st)
 	}
 	select {
 	case <-hub.refreshCh:
@@ -290,6 +292,56 @@ func TestSetAllFansOutRoomWithoutGroupedLight(t *testing.T) {
 	}
 	if putPath != "/clip/v2/resource/light/light-1" || !strings.Contains(putBody, `"on":false`) {
 		t.Fatalf("SetAll did not fan out: %s %s", putPath, putBody)
+	}
+}
+
+func TestLightChangeDoesNotMoveRoomMaster(t *testing.T) {
+	hub := NewHub(nil, &store.Config{})
+	hub.rooms = []hue.Room{{
+		ID:       "room-1",
+		Services: []hue.ResourceRef{{RID: "grp-1", RType: "grouped_light"}},
+		Children: []hue.ResourceRef{
+			{RID: "light-1", RType: "light"},
+			{RID: "light-2", RType: "light"},
+		},
+	}}
+	hub.grouped = map[string]hue.GroupedLight{
+		"grp-1": {ID: "grp-1", On: hue.OnOff{On: true}, Dimming: &hue.Dimming{Brightness: 80}},
+	}
+	hub.lights = map[string]hue.Light{
+		"light-1": {ID: "light-1", Dimming: &hue.Dimming{Brightness: 80}},
+		"light-2": {ID: "light-2", Dimming: &hue.Dimming{Brightness: 80}},
+	}
+	hub.refreshed = true
+	hub.mu.Lock()
+	hub.syncRoomMasterLocked(hub.rooms[0])
+	hub.mu.Unlock()
+
+	room := hub.rooms[0]
+	// The Bridge aggregates grouped_light from its member lights, so a
+	// single-light change arrives with both a light and a group event.
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light","dimming":{"brightness":20}}`),
+		json.RawMessage(`{"id":"grp-1","type":"grouped_light","dimming":{"brightness":50}}`),
+	}})
+	if got := hub.StateOf(room).Brightness; got != 80 {
+		t.Errorf("single-light change moved room master to %v, want 80", got)
+	}
+	if light, _ := hub.LightByID("light-1"); light.Dimming == nil || light.Dimming.Brightness != 20 {
+		t.Errorf("light-1 should be 20, got %+v", light.Dimming)
+	}
+	if light, _ := hub.LightByID("light-2"); light.Dimming == nil || light.Dimming.Brightness != 80 {
+		t.Errorf("light-2 must be untouched, got %+v", light.Dimming)
+	}
+
+	// A genuinely room-wide change (every light agrees) moves the master.
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light","dimming":{"brightness":20}}`),
+		json.RawMessage(`{"id":"light-2","type":"light","dimming":{"brightness":20}}`),
+		json.RawMessage(`{"id":"grp-1","type":"grouped_light","dimming":{"brightness":20}}`),
+	}})
+	if got := hub.StateOf(room).Brightness; got != 20 {
+		t.Errorf("room-wide change should move master to 20, got %v", got)
 	}
 }
 
