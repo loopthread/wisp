@@ -23,26 +23,26 @@ func luminance(c color.Color) float64 {
 	return float64(uint8(r>>8)) + float64(uint8(g>>8)) + float64(uint8(b>>8))
 }
 
-func TestRenderOrbBrightCentreIsOpaque(t *testing.T) {
-	// Head centre is at ~(0.54, 0.36) of the canvas.
-	img := decode(t, RenderOrb(64, color.RGBA{R: 255, G: 190, B: 110, A: 255}, 1.0))
-	_, _, _, a := img.At(35, 23).RGBA()
+func TestRenderMarkBulbCentreIsOpaque(t *testing.T) {
+	// The bulb centre sits at roughly (0.5, 0.78) of the canvas.
+	img := decode(t, RenderMark(64, color.RGBA{R: 95, G: 210, B: 251, A: 255}, 1.0))
+	_, _, _, a := img.At(32, 50).RGBA()
 	if a < 0xf000 {
 		t.Errorf("centre alpha = %d, want near-opaque", a>>8)
 	}
 }
 
-func TestRenderOrbDimIsDarkerThanBright(t *testing.T) {
-	warm := color.RGBA{R: 255, G: 190, B: 110, A: 255}
-	bright := decode(t, RenderOrb(64, warm, 1.0))
-	dim := decode(t, RenderOrb(64, warm, 0.15))
-	if luminance(dim.At(35, 23)) >= luminance(bright.At(35, 23)) {
+func TestRenderMarkDimIsDarkerThanBright(t *testing.T) {
+	glow := color.RGBA{R: 95, G: 210, B: 251, A: 255}
+	bright := decode(t, RenderMark(64, glow, 1.0))
+	dim := decode(t, RenderMark(64, glow, 0.15))
+	if luminance(dim.At(32, 50)) >= luminance(bright.At(32, 50)) {
 		t.Error("dim centre should be darker than bright centre")
 	}
 }
 
-func TestRenderOrbCornerTransparent(t *testing.T) {
-	img := decode(t, RenderOrb(64, color.RGBA{R: 255, G: 190, B: 110, A: 255}, 1.0))
+func TestRenderMarkCornerTransparent(t *testing.T) {
+	img := decode(t, RenderMark(64, color.RGBA{R: 95, G: 210, B: 251, A: 255}, 1.0))
 	_, _, _, a := img.At(1, 1).RGBA()
 	if a > 0x1000 {
 		t.Errorf("corner alpha = %d, want near-transparent", a>>8)

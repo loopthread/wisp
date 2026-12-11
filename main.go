@@ -45,7 +45,7 @@ func setupLogging() string {
 	return p
 }
 
-var paleOff = color.RGBA{R: 150, G: 155, B: 165, A: 255}
+var paleOff = color.RGBA{R: 132, G: 151, B: 168, A: 255}
 
 // runtime owns the live pieces: window, tray, hub/controller lifecycle.
 type runtime struct {
@@ -89,7 +89,7 @@ func (r *runtime) bootstrap(host, bridgeID, fingerprint string) error {
 	r.generation++
 	generation := r.generation
 	r.tray.SetMenu(buildUnpairedMenu(r.app, r.actions()))
-	r.tray.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
+	r.tray.SetIcon(tray.RenderMark(64, paleOff, 0.12))
 	r.mu.Unlock()
 	r.service.setHub(nil)
 	r.service.setBridgeIdentity("", "")
@@ -138,7 +138,7 @@ func (r *runtime) teardown() {
 	r.hub = nil
 	r.hasLast = false
 	r.tray.SetMenu(buildUnpairedMenu(r.app, r.actions()))
-	r.tray.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
+	r.tray.SetIcon(tray.RenderMark(64, paleOff, 0.12))
 }
 
 // refreshTrayFor rebuilds the tray only if generation still owns the runtime.
@@ -155,7 +155,7 @@ func (r *runtime) refreshTrayFor(generation uint64, hub *Hub) {
 	if !anyOn {
 		col, bri = paleOff, 0.12
 	}
-	icon := tray.RenderOrb(64, col, bri)
+	icon := tray.RenderMark(64, col, bri)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -185,7 +185,7 @@ func (r *runtime) flickerLoop() {
 		if phase {
 			bri = 0.12
 		}
-		r.tray.SetIcon(tray.RenderOrb(64, col, bri))
+		r.tray.SetIcon(tray.RenderMark(64, col, bri))
 		r.mu.Unlock()
 	}
 }
@@ -247,7 +247,7 @@ func main() {
 	// NB: do NOT defer t.Destroy() — Wails destroys the tray manager on
 	// shutdown; destroying again panics ("close of closed channel", v3.1.0).
 	t.SetTooltip("Wisp")
-	t.SetIcon(tray.RenderOrb(64, paleOff, 0.12))
+	t.SetIcon(tray.RenderMark(64, paleOff, 0.12))
 
 	r := &runtime{app: app, window: window, tray: t, service: service}
 	service.OnPaired = func(host, bridgeID, fingerprint string) error { return r.bootstrap(host, bridgeID, fingerprint) }

@@ -7,12 +7,12 @@
   -moz-osx-font-smoothing: grayscale;
 
   --ink: #0a0c12;
-  --text: #f4f1ea;
-  --muted: #a8a39a;
-  --accent: #ffbe6e;
-  --accent-bright: #ffd9a3;
-  --accent-soft: rgba(255, 190, 110, 0.12);
-  --accent-border: rgba(255, 190, 110, 0.42);
+  --text: #eef8fc;
+  --muted: #9db2bd;
+  --accent: #5fd2fb;
+  --accent-bright: #a6f0ff;
+  --accent-soft: rgba(95, 210, 251, 0.12);
+  --accent-border: rgba(95, 210, 251, 0.42);
   --panel: rgba(255, 255, 255, 0.035);
   --panel-strong: rgba(255, 255, 255, 0.065);
   --border: rgba(255, 255, 255, 0.1);
@@ -62,7 +62,7 @@ input:focus-visible {
 }
 
 ::selection {
-  background: rgba(255, 190, 110, 0.28);
+  background: rgba(95, 210, 251, 0.28);
   color: var(--text);
 }
 

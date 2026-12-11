@@ -67,7 +67,7 @@ const patchRGB = (hex: string) => {
       <span>Colour</span>
       <input
         type="color"
-        :value="light.ColorHex || '#FFD9A3'"
+        :value="light.ColorHex || '#A6F0FF'"
         :aria-label="`Colour for ${light.Name}`"
         :disabled="disabled"
         @change="patchRGB(($event.target as HTMLInputElement).value)"
@@ -149,8 +149,8 @@ input[type='range']::-webkit-slider-thumb {
   height: 18px;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  background: #fff6e8;
-  box-shadow: 0 0 10px rgba(255, 190, 110, 0.5);
+  background: #eafeff;
+  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
   transition: transform 0.15s ease;
 }
 
@@ -163,8 +163,8 @@ input[type='range']::-moz-range-thumb {
   height: 16px;
   border: 2px solid var(--accent);
   border-radius: 50%;
-  background: #fff6e8;
-  box-shadow: 0 0 10px rgba(255, 190, 110, 0.5);
+  background: #eafeff;
+  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
 }
 
 input[type='range']::-moz-range-track {
@@ -250,7 +250,7 @@ button.mini {
 
 .dot.on {
   background: var(--accent);
-  box-shadow: 0 0 9px rgba(255, 190, 110, 0.72);
+  box-shadow: 0 0 9px rgba(95, 210, 251, 0.72);
 }
 
 @keyframes wisp-enter {
