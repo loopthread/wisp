@@ -8,15 +8,15 @@ behaviour.
 ## Release automation (canonical)
 
 Wisp follows the Loopthread shared release contract. **Normative rules:**
-<https://github.com/loopthread/.github> → `docs/release-contract.md`
-(local checkout: `~/Projects/repos/dotgithub`). If this file and the
-contract disagree, the contract wins — unless an explicit exception is
-documented below. Never invent a per-project release scheme; fix shared
-logic in `loopthread/workflows` by branch + PR.
+the private `loopthread/agents` repo → `docs/release-contract.md`
+(local checkout: `~/Projects/repos/agents/docs/release-contract.md`).
+If this file and the contract disagree, the contract wins — unless an
+explicit exception is documented below. Never invent a per-project release
+scheme; fix shared logic in `loopthread/workflows` by branch + PR.
 
 | Thing | Where |
 |---|---|
-| Contract (normative) | `loopthread/.github/docs/release-contract.md` |
+| Contract (normative) | private agents repo → `docs/release-contract.md` |
 | Stable publish (`vX.Y.Z` → immutable release) | `.github/workflows/release.yml` → shared `publish.yml` (`channel: stable`) |
 | Unstable publish (moving `unstable` tag) | `.github/workflows/unstable.yml` → shared `publish.yml` (`channel: unstable`) |
 | Version bumps / changelog / tags | `.github/workflows/release-please.yml` → shared wrapper |

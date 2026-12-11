@@ -31,8 +31,7 @@ Dev mode: `wails3 dev` (the Taskfile defaults `PACKAGE_MANAGER=pnpm`).
 
 ## Releases
 
-Wisp follows the Loopthread shared release contract
-(`loopthread/.github/docs/release-contract.md`, summarised in
+Wisp follows the Loopthread shared release contract (summarised in
 [AGENTS.md](AGENTS.md)):
 
 - **Stable:** release-please PR bumps version/changelog → merge →
