@@ -1,7 +1,7 @@
 # Wisp frontend
 
 Vue 3, TypeScript, and Vite UI for Wisp. The visual language is shared with the
-tray renderer: charcoal glass, warm amber light, and the tapering wisp mark.
+tray renderer: charcoal glass, cool cyan light, and the tapering wisp mark.
 
 ## Requirements
 
@@ -65,7 +65,7 @@ vite.config.ts          Vite + Vue + Wails runtime plugins
 
 `src/style.css` defines the shared tokens (`--ink`, `--accent`, surfaces,
 borders, radii). `App.vue` and the components use scoped styles for layout.
-Keep the existing amber/charcoal identity, visible keyboard focus, and
+Keep the icon-driven cyan/charcoal identity, visible keyboard focus, and
 `prefers-reduced-motion` support when changing the UI.
 
 ## Production embedding
