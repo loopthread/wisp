@@ -88,7 +88,6 @@ async function load(silent = false) {
 }
 
 async function act(fn: () => Promise<ActionResultDTO>) {
-  if (pending.value) return
   pending.value += 1
   error.value = ''
   try {
