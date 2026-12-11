@@ -15,5 +15,6 @@ export type {
     LightDTO,
     PatchDTO,
     RoomDTO,
-    StateDTO
+    StateDTO,
+    UpdateStatusDTO
 } from "./models.js";

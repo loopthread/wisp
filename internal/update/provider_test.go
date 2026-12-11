@@ -1,0 +1,181 @@
+package update
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"sync"
+	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/updater"
+)
+
+const testPayload = "payload"
+
+type testRelease struct {
+	mu       sync.Mutex
+	paths    []string
+	manifest string
+}
+
+func (r *testRelease) hits(path string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, p := range r.paths {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+func newTestProvider(t *testing.T, channel, currentManifestVersion string) (*ManifestProvider, *testRelease) {
+	t.Helper()
+	state := &testRelease{manifest: fmt.Sprintf(`{
+		"schemaVersion": 1,
+		"app": "wisp",
+		"version": %q,
+		"channel": "stable",
+		"tag": "v0.2.0",
+		"publishedAt": "2026-01-02T03:04:05Z",
+		"assets": [{
+			"name": "wisp-0.2.0-linux-x86_64.tar.gz",
+			"sha256": "%x",
+			"size": %d
+		}]
+	}`, currentManifestVersion, sha256.Sum256([]byte(testPayload)), len(testPayload))}
+
+	mux := http.NewServeMux()
+	release := func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		state.paths = append(state.paths, r.URL.Path)
+		state.mu.Unlock()
+		fmt.Fprintf(w, `{"tag_name":"v0.2.0","body":"Release notes","assets":[
+			{"name":"manifest.json","size":100,"browser_download_url":"http://%s/download/manifest.json"},
+			{"name":"wisp-0.2.0-linux-x86_64.tar.gz","size":%d,"browser_download_url":"http://%s/download/wisp-0.2.0-linux-x86_64.tar.gz"}
+		]}`, r.Host, len(testPayload), r.Host)
+	}
+	mux.HandleFunc("/repos/loopthread/wisp/releases/latest", release)
+	mux.HandleFunc("/repos/loopthread/wisp/releases/tags/unstable", release)
+	mux.HandleFunc("/download/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		_, _ = w.Write([]byte(state.manifest))
+	})
+	mux.HandleFunc("/download/wisp-0.2.0-linux-x86_64.tar.gz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(testPayload))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	p := NewManifestProvider("loopthread/wisp", func() string { return channel })
+	p.BaseURL = srv.URL
+	return p, state
+}
+
+func TestManifestProviderCheckAndDownload(t *testing.T) {
+	p, _ := newTestProvider(t, "stable", "0.2.0")
+	ctx := context.Background()
+	rel, err := p.Check(ctx, updater.CheckRequest{CurrentVersion: "0.1.0", Platform: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel == nil {
+		t.Fatal("expected an update")
+	}
+	if rel.Version != "0.2.0" || rel.Channel != "stable" {
+		t.Fatalf("release: %+v", rel)
+	}
+	if rel.Artifact.Filename != "wisp-0.2.0-linux-x86_64.tar.gz" || rel.Artifact.Size != int64(len(testPayload)) {
+		t.Fatalf("artifact: %+v", rel.Artifact)
+	}
+	if rel.Notes != "Release notes" {
+		t.Errorf("notes = %q", rel.Notes)
+	}
+	wantDigest := sha256.Sum256([]byte(testPayload))
+	if rel.Verification == nil || rel.Verification.DigestAlgo != "sha256" || !bytes.Equal(rel.Verification.Digest, wantDigest[:]) {
+		t.Fatalf("verification: %+v", rel.Verification)
+	}
+
+	var buf bytes.Buffer
+	var progress int64
+	if err := p.Download(ctx, rel, &buf, func(written, _ int64) { progress = written }); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != testPayload {
+		t.Errorf("downloaded %q", buf.String())
+	}
+	if progress != int64(len(testPayload)) {
+		t.Errorf("progress = %d", progress)
+	}
+}
+
+func TestManifestProviderUpToDate(t *testing.T) {
+	p, _ := newTestProvider(t, "stable", "0.2.0")
+	rel, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.2.0", Platform: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel != nil {
+		t.Fatalf("expected no update, got %+v", rel)
+	}
+}
+
+func TestManifestProviderUnstableUsesMovingTag(t *testing.T) {
+	p, state := newTestProvider(t, "unstable", "0.2.0")
+	_, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.1.0", Platform: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.hits("/repos/loopthread/wisp/releases/tags/unstable") != 1 {
+		t.Errorf("unstable channel should read the moving tag, paths: %v", state.paths)
+	}
+	if state.hits("/repos/loopthread/wisp/releases/latest") != 0 {
+		t.Errorf("unstable channel must not read latest, paths: %v", state.paths)
+	}
+}
+
+func TestManifestProviderUnsupportedPlatform(t *testing.T) {
+	p, _ := newTestProvider(t, "stable", "0.2.0")
+	if _, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.1.0", Platform: "darwin", Arch: "amd64"}); err == nil {
+		t.Fatal("expected an error for an unsupported platform")
+	}
+}
+
+func TestManifestProviderMissingAsset(t *testing.T) {
+	p, state := newTestProvider(t, "stable", "0.2.0")
+	state.manifest = `{"schemaVersion":1,"app":"wisp","version":"0.2.0","channel":"stable","assets":[]}`
+	if _, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.1.0", Platform: "linux", Arch: "amd64"}); err == nil {
+		t.Fatal("expected an error for a missing asset")
+	}
+}
+
+// TestManifestProviderLive checks the real moving unstable release.
+// Skipped unless WISP_LIVE_UPDATE=1.
+func TestManifestProviderLive(t *testing.T) {
+	if os.Getenv("WISP_LIVE_UPDATE") == "" {
+		t.Skip("set WISP_LIVE_UPDATE=1 to check the real GitHub releases")
+	}
+	p := NewManifestProvider(Repository, func() string { return "unstable" })
+	rel, err := p.Check(context.Background(), updater.CheckRequest{
+		CurrentVersion: "0.0.0",
+		Platform:       runtime.GOOS,
+		Arch:           runtime.GOARCH,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel == nil {
+		t.Fatal("expected the unstable release to be newer than 0.0.0")
+	}
+	if rel.Verification == nil || len(rel.Verification.Digest) != 32 {
+		t.Fatalf("expected a sha256 digest, got %+v", rel.Verification)
+	}
+	t.Logf("release %s: %s (%d bytes)", rel.Version, rel.Artifact.Filename, rel.Artifact.Size)
+}
