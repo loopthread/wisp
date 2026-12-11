@@ -37,7 +37,7 @@ Wisp follows the Loopthread shared release contract (summarised in
 - **Stable:** release-please PR bumps version/changelog → merge →
   `vX.Y.Z` tag → shared publisher attaches immutable assets
   `wisp-<version>-<target>.tar.gz` plus `manifest.json`.
-- **Unstable:** every push to `main` rebuilds the single moving
+- **Unstable:** every push to `main` that changes code rebuilds the single moving
   `unstable` prerelease, stamped
   `v<base>-unstable.<YYYYMMDD>.<short-sha>` (never marked latest).
 
