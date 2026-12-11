@@ -8,8 +8,7 @@ behaviour.
 ## Release automation (canonical)
 
 Wisp follows the Loopthread shared release contract. **Normative rules:**
-the private `loopthread/agents` repo → `docs/release-contract.md`
-(local checkout: `~/Projects/repos/agents/docs/release-contract.md`).
+the private `loopthread/agents` repo → `docs/release-contract.md`.
 If this file and the contract disagree, the contract wins — unless an
 explicit exception is documented below. Never invent a per-project release
 scheme; fix shared logic in `loopthread/workflows` by branch + PR.
