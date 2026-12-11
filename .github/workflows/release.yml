@@ -75,7 +75,7 @@ jobs:
     needs: build
     permissions:
       contents: write
-    uses: loopthread/.github/.github/workflows/publish.yml@main
+    uses: loopthread/workflows/.github/workflows/publish.yml@main
     with:
       app: wisp
       channel: stable

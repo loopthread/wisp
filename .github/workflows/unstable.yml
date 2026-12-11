@@ -29,7 +29,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base version: $base"
       - id: version
-        uses: loopthread/.github/.github/actions/unstable-version@main
+        uses: loopthread/workflows/.github/actions/unstable-version@main
         with:
           base-version: ${{ steps.base.outputs.base }}
 
@@ -58,7 +58,7 @@ jobs:
     needs: [version, build]
     permissions:
       contents: write
-    uses: loopthread/.github/.github/workflows/publish.yml@main
+    uses: loopthread/workflows/.github/workflows/publish.yml@main
     with:
       app: wisp
       channel: unstable
