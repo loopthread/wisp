@@ -94,3 +94,16 @@ export interface StateDTO {
     "Lights": LightDTO[] | null;
     "Error": string;
 }
+
+/**
+ * UpdateStatusDTO is the updater state shown in Preferences.
+ */
+export interface UpdateStatusDTO {
+    "CurrentVersion": string;
+    "Channel": string;
+    "State": string;
+    "Available": boolean;
+    "Version": string;
+    "Notes": string;
+    "Error": string;
+}

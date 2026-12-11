@@ -144,3 +144,28 @@ func TestPairReportsBootstrapFailure(t *testing.T) {
 		t.Fatalf("expected bootstrap failure, got %+v", result)
 	}
 }
+
+func TestUpdateChannelPersists(t *testing.T) {
+	isolateServiceConfig(t)
+	service := NewWispService()
+	if got := service.updateChannel(); got != "stable" {
+		t.Fatalf("default channel = %q, want stable", got)
+	}
+	if result := service.SetUpdateChannel("unstable"); !result.Success {
+		t.Fatalf("set channel: %+v", result)
+	}
+	if got := service.updateChannel(); got != "unstable" {
+		t.Fatalf("channel = %q, want unstable", got)
+	}
+	if result := service.SetUpdateChannel("beta"); result.Success {
+		t.Fatal("invalid channel should be rejected")
+	}
+
+	status := service.UpdateStatus()
+	if status.Channel != "unstable" || status.CurrentVersion != appVersion || status.State != "unconfigured" {
+		t.Fatalf("status: %+v", status)
+	}
+	if check := service.CheckForUpdate(); check.Error == "" {
+		t.Fatal("check without an updater should report an error")
+	}
+}

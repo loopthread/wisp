@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/updater"
+
 	"wisp/internal/autostart"
 	"wisp/internal/hue"
 	"wisp/internal/store"
@@ -146,6 +148,10 @@ type WispService struct {
 	bridgeID    string
 	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
+
+	updateMu   sync.Mutex
+	updater    *updater.Updater
+	lastUpdate *UpdateStatusDTO
 }
 
 func NewWispService() *WispService { return &WispService{} }
@@ -518,4 +524,137 @@ func (s *WispService) ColourPresets() []ColourPresetDTO {
 		out = append(out, ColourPresetDTO{Name: preset.Name, Hex: preset.Hex()})
 	}
 	return out
+}
+
+// --- Updates -----------------------------------------------------------
+
+// UpdateStatusDTO is the updater state shown in Preferences.
+type UpdateStatusDTO struct {
+	CurrentVersion string
+	Channel        string
+	State          string
+	Available      bool
+	Version        string
+	Notes          string
+	Error          string
+}
+
+// setUpdater is called by main once the Wails application exists.
+func (s *WispService) setUpdater(u *updater.Updater) {
+	s.updateMu.Lock()
+	s.updater = u
+	s.updateMu.Unlock()
+}
+
+func (s *WispService) getUpdater() *updater.Updater {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	return s.updater
+}
+
+// updateChannel resolves the persisted channel; the manifest provider
+// calls it on every check.
+func (s *WispService) updateChannel() string {
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		log.Printf("wisp: load update channel: %v", err)
+		return "stable"
+	}
+	if cfg.UpdateChannel == "unstable" {
+		return "unstable"
+	}
+	return "stable"
+}
+
+// SetUpdateChannel persists the update channel (stable or unstable).
+func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
+	if channel != "stable" && channel != "unstable" {
+		return ActionResultDTO{Error: "unknown update channel"}
+	}
+	if err := store.UpdateConfig(func(cfg *store.Config) error {
+		cfg.UpdateChannel = channel
+		return nil
+	}); err != nil {
+		return ActionResultDTO{Error: err.Error()}
+	}
+	s.updateMu.Lock()
+	s.lastUpdate = nil
+	s.updateMu.Unlock()
+	return ActionResultDTO{Success: true}
+}
+
+// UpdateStatus reports the updater state and the last check result.
+func (s *WispService) UpdateStatus() UpdateStatusDTO {
+	dto := UpdateStatusDTO{CurrentVersion: appVersion, Channel: s.updateChannel(), State: "unconfigured"}
+	if u := s.getUpdater(); u != nil {
+		dto.State = string(u.State())
+	}
+	s.updateMu.Lock()
+	if last := s.lastUpdate; last != nil {
+		dto.Available, dto.Version = last.Available, last.Version
+		dto.Notes, dto.Error = last.Notes, last.Error
+		if last.State != "" {
+			dto.State = last.State
+		}
+	}
+	s.updateMu.Unlock()
+	return dto
+}
+
+// CheckForUpdate queries the selected channel for a newer release.
+func (s *WispService) CheckForUpdate() UpdateStatusDTO {
+	dto := UpdateStatusDTO{CurrentVersion: appVersion, Channel: s.updateChannel()}
+	u := s.getUpdater()
+	if u == nil {
+		dto.State = "unconfigured"
+		dto.Error = "the updater is not available"
+		return dto
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	release, err := u.Check(ctx)
+	switch {
+	case err != nil:
+		dto.State = string(u.State())
+		dto.Error = err.Error()
+	case release == nil:
+		dto.State = "up-to-date"
+	default:
+		dto.State = "available"
+		dto.Available = true
+		dto.Version = release.Version
+		dto.Notes = release.Notes
+	}
+	s.updateMu.Lock()
+	s.lastUpdate = &dto
+	s.updateMu.Unlock()
+	return dto
+}
+
+// InstallUpdate downloads, verifies and stages the pending update.
+func (s *WispService) InstallUpdate() ActionResultDTO {
+	u := s.getUpdater()
+	if u == nil {
+		return ActionResultDTO{Error: "the updater is not available"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := u.DownloadAndInstall(ctx); err != nil {
+		return ActionResultDTO{Error: err.Error()}
+	}
+	return ActionResultDTO{Success: true}
+}
+
+// RestartForUpdate swaps in the staged update and restarts Wisp.
+func (s *WispService) RestartForUpdate() ActionResultDTO {
+	u := s.getUpdater()
+	if u == nil {
+		return ActionResultDTO{Error: "the updater is not available"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := u.Restart(ctx); err != nil {
+		return ActionResultDTO{Error: err.Error()}
+	}
+	return ActionResultDTO{Success: true}
 }

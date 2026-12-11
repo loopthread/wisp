@@ -36,6 +36,7 @@ type Config struct {
 	CertFingerprint  string   `json:"cert_fingerprint,omitempty"`
 	DefaultRoomID    string   `json:"default_room_id,omitempty"`
 	FavouriteRoomIDs []string `json:"favourite_room_ids,omitempty"`
+	UpdateChannel    string   `json:"update_channel,omitempty"`
 }
 
 // Clone returns a deep copy safe to publish or mutate independently.

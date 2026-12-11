@@ -9,6 +9,7 @@ import {
   type PatchDTO,
   type RoomDTO,
   type StateDTO,
+  type UpdateStatusDTO,
 } from '../bindings/wisp'
 import WispMark from './components/WispMark.vue'
 import LightCard from './components/LightCard.vue'
@@ -29,6 +30,11 @@ const selectedId = ref('')
 const startupOn = ref(false)
 const appVersion = ref('')
 const logPath = ref('')
+const updateChannel = ref('stable')
+const updateMessage = ref('')
+const updateAvailable = ref('')
+const updateReady = ref(false)
+const updating = ref(false)
 
 let loadSequence = 0
 let pollTimer: number | undefined
@@ -210,16 +216,94 @@ async function toggleStartup(event: Event) {
   }
 }
 
+function applyUpdateStatus(status: UpdateStatusDTO) {
+  updateChannel.value = status.Channel === 'unstable' ? 'unstable' : 'stable'
+  updateAvailable.value = status.Available ? status.Version : ''
+  updateReady.value = status.State === 'ready'
+  if (status.Error) updateMessage.value = status.Error
+  else if (status.Available) updateMessage.value = `Version ${status.Version} is available.`
+  else if (status.State === 'up-to-date') updateMessage.value = 'Wisp is up to date.'
+  else if (status.State === 'ready') updateMessage.value = 'Update installed. Restart to finish.'
+  else updateMessage.value = ''
+}
+
+async function changeUpdateChannel(event: Event) {
+  const channel = (event.target as HTMLSelectElement).value
+  updating.value = true
+  try {
+    const result = await WispService.SetUpdateChannel(channel)
+    if (!result.Success) {
+      updateMessage.value = result.Error || 'Could not change the update channel.'
+      return
+    }
+    updateChannel.value = channel
+    updateAvailable.value = ''
+    updateReady.value = false
+    updateMessage.value = ''
+  } catch (reason) {
+    updateMessage.value = errorMessage(reason, 'Could not change the update channel.')
+  } finally {
+    updating.value = false
+  }
+}
+
+async function checkForUpdate(silent = false) {
+  if (updating.value) return
+  updating.value = true
+  if (!silent) updateMessage.value = 'Checking for updates…'
+  try {
+    const status = await WispService.CheckForUpdate()
+    if (!silent || !status.Error) applyUpdateStatus(status)
+  } catch (reason) {
+    if (!silent) updateMessage.value = errorMessage(reason, 'Could not check for updates.')
+  } finally {
+    updating.value = false
+  }
+}
+
+async function installUpdate() {
+  if (updating.value) return
+  updating.value = true
+  updateMessage.value = 'Downloading and verifying the update…'
+  try {
+    const result = await WispService.InstallUpdate()
+    if (!result.Success) {
+      updateMessage.value = result.Error || 'The update could not be installed.'
+      return
+    }
+    updateAvailable.value = ''
+    updateReady.value = true
+    updateMessage.value = 'Update installed. Restart to finish.'
+  } catch (reason) {
+    updateMessage.value = errorMessage(reason, 'The update could not be installed.')
+  } finally {
+    updating.value = false
+  }
+}
+
+async function restartForUpdate() {
+  updating.value = true
+  try {
+    const result = await WispService.RestartForUpdate()
+    if (!result.Success) updateMessage.value = result.Error || 'Could not restart Wisp.'
+  } catch (reason) {
+    updateMessage.value = errorMessage(reason, 'Could not restart Wisp.')
+  } finally {
+    updating.value = false
+  }
+}
+
 async function initialise() {
   if (initialising.value) return
   initialising.value = true
   error.value = ''
-  const [stateResult, presetsResult, startupResult, versionResult, logResult] = await Promise.allSettled([
+  const [stateResult, presetsResult, startupResult, versionResult, logResult, updateResult] = await Promise.allSettled([
     load(),
     WispService.ColourPresets(),
     WispService.StartupEnabled(),
     WispService.AppVersion(),
     WispService.LogPath(),
+    WispService.UpdateStatus(),
   ])
 
   if (stateResult.status === 'fulfilled' && !stateResult.value && !error.value) {
@@ -229,12 +313,14 @@ async function initialise() {
   if (startupResult.status === 'fulfilled') startupOn.value = startupResult.value
   if (versionResult.status === 'fulfilled') appVersion.value = versionResult.value
   if (logResult.status === 'fulfilled') logPath.value = logResult.value
+  if (updateResult.status === 'fulfilled') applyUpdateStatus(updateResult.value)
 
   const failure = [presetsResult, startupResult, versionResult, logResult].find((result) => result.status === 'rejected')
   if (failure?.status === 'rejected' && !error.value) {
     error.value = errorMessage(failure.reason, 'Some preferences could not be loaded.')
   }
   initialising.value = false
+  void checkForUpdate(true)
 }
 
 function swatchSelected(hex: string) {
@@ -355,6 +441,27 @@ onBeforeUnmount(() => {
             Start on login
           </label>
           <p v-if="appVersion" class="dim small">Wisp {{ appVersion }}</p>
+
+          <div class="update">
+            <label class="check">
+              <span>Update channel</span>
+              <select :value="updateChannel" :disabled="updating" @change="changeUpdateChannel">
+                <option value="stable">Stable</option>
+                <option value="unstable">Unstable</option>
+              </select>
+            </label>
+            <p v-if="updateMessage" class="dim small">{{ updateMessage }}</p>
+            <div class="row-btns">
+              <button class="ghost" :disabled="updating" @click="checkForUpdate(false)">Check for updates</button>
+              <button v-if="updateAvailable" class="primary" :disabled="updating" @click="installUpdate">
+                Update to {{ updateAvailable }}
+              </button>
+              <button v-if="updateReady" class="primary" :disabled="updating" @click="restartForUpdate">
+                Restart to finish
+              </button>
+            </div>
+          </div>
+
           <p v-if="logPath" class="dim small logline" tabindex="0">{{ logPath }}</p>
         </div>
       </aside>
@@ -852,6 +959,29 @@ button.danger-solid {
   margin-top: 1.2rem;
   padding-top: 0.9rem;
   border-top: 1px solid var(--border);
+}
+
+.update {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+}
+
+.update select {
+  margin-left: auto;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.update select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .check {

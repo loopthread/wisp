@@ -22,6 +22,13 @@ export function AppVersion(): $CancellablePromise<string> {
 }
 
 /**
+ * CheckForUpdate queries the selected channel for a newer release.
+ */
+export function CheckForUpdate(): $CancellablePromise<$models.UpdateStatusDTO> {
+    return $Call.ByID(1361771600);
+}
+
+/**
  * ColourPresets returns the shared preset list for tray + window.
  */
 export function ColourPresets(): $CancellablePromise<$models.ColourPresetDTO[] | null> {
@@ -50,6 +57,13 @@ export function GetState(): $CancellablePromise<$models.StateDTO> {
 }
 
 /**
+ * InstallUpdate downloads, verifies and stages the pending update.
+ */
+export function InstallUpdate(): $CancellablePromise<$models.ActionResultDTO> {
+    return $Call.ByID(1080858384);
+}
+
+/**
  * LogPath returns the log file path (shown in Preferences/About).
  */
 export function LogPath(): $CancellablePromise<string> {
@@ -62,6 +76,13 @@ export function LogPath(): $CancellablePromise<string> {
  */
 export function Pair(host: string, bridgeID: string): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(3938845938, host, bridgeID);
+}
+
+/**
+ * RestartForUpdate swaps in the staged update and restarts Wisp.
+ */
+export function RestartForUpdate(): $CancellablePromise<$models.ActionResultDTO> {
+    return $Call.ByID(192466865);
 }
 
 export function SetAll(on: boolean): $CancellablePromise<$models.ActionResultDTO> {
@@ -88,6 +109,13 @@ export function SetStartupEnabled(on: boolean): $CancellablePromise<$models.Acti
 }
 
 /**
+ * SetUpdateChannel persists the update channel (stable or unstable).
+ */
+export function SetUpdateChannel(channel: string): $CancellablePromise<$models.ActionResultDTO> {
+    return $Call.ByID(4096504738, channel);
+}
+
+/**
  * StartupEnabled reports whether Wisp is registered to start on login.
  */
 export function StartupEnabled(): $CancellablePromise<boolean> {
@@ -100,4 +128,11 @@ export function ToggleFavourite(roomID: string): $CancellablePromise<$models.Act
 
 export function ToggleRoom(roomID: string): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(4034725849, roomID);
+}
+
+/**
+ * UpdateStatus reports the updater state and the last check result.
+ */
+export function UpdateStatus(): $CancellablePromise<$models.UpdateStatusDTO> {
+    return $Call.ByID(2848727149);
 }

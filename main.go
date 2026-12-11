@@ -18,10 +18,12 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 
 	"wisp/internal/hue"
 	"wisp/internal/store"
 	"wisp/internal/tray"
+	"wisp/internal/update"
 )
 
 var appVersion = "0.1.0" // x-release-please-version
@@ -210,6 +212,16 @@ func main() {
 			ActivationPolicy: application.ActivationPolicyAccessory,
 		},
 	})
+
+	service.setUpdater(app.Updater)
+	if err := app.Updater.Init(updater.Config{
+		CurrentVersion: appVersion,
+		Providers: []updater.Provider{
+			update.NewManifestProvider(update.Repository, service.updateChannel),
+		},
+	}); err != nil {
+		log.Printf("wisp: updater unavailable: %v", err)
+	}
 
 	winW, winH := 860, 600
 	if v, err := strconv.Atoi(os.Getenv("WISP_WINDOW_WIDTH")); err == nil && v > 0 {
