@@ -42,7 +42,9 @@ Wisp follows the Loopthread shared release contract (summarised in
   `v<base>-unstable.<YYYYMMDD>.<short-sha>` (never marked latest).
 
 Conventional Commits drive versioning — never hand-bump versions or
-push tags. No self-updater yet (documented exception in AGENTS.md).
+push tags. The self-updater reads each channel's `manifest.json`, selects
+the exact contract asset for the platform, and verifies its sha256 and size
+before installing.
 
 ## Release smoke checklist
 
