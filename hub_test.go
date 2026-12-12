@@ -262,6 +262,70 @@ func TestRefreshReplaysEventsReceivedDuringFetch(t *testing.T) {
 	}
 }
 
+func TestSetRoomFanOutSkipsUnsupportedLights(t *testing.T) {
+	var puts []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			puts = append(puts, r.URL.Path+" "+string(body))
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/room"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{"id":"room-1","type":"room","children":[
+				{"rid":"light-1","rtype":"light"},{"rid":"light-2","rtype":"light"}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[
+				{"id":"light-1","type":"light","on":{"on":true},"dimming":{"brightness":80}},
+				{"id":"light-2","type":"light","on":{"on":true}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/grouped_light"), strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	hub := NewHub(hue.NewClient(strings.TrimPrefix(server.URL, "https://"), "k", hue.CertificateFingerprint(server.Certificate())), &store.Config{})
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.SetRoom("room-1", hue.BrightnessPatch(40)); err != nil {
+		t.Fatal(err)
+	}
+	if len(puts) != 1 || !strings.Contains(puts[0], "/light/light-1") || !strings.Contains(puts[0], `"brightness":40`) {
+		t.Fatalf("only the dimmable light should receive the patch, got %v", puts)
+	}
+}
+
+func TestApplyEventNewLightSchedulesRefresh(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-new","type":"light","on":{"on":true}}`),
+	}})
+	select {
+	case <-hub.refreshCh:
+	default:
+		t.Error("a newly seen light should schedule a full refresh")
+	}
+}
+
+func TestApplyEventNewGroupedLightSchedulesRefresh(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"grp-new","type":"grouped_light","on":{"on":true}}`),
+	}})
+	select {
+	case <-hub.refreshCh:
+	default:
+		t.Error("a newly seen grouped_light should schedule a full refresh")
+	}
+}
+
 func TestSetAllFansOutRoomWithoutGroupedLight(t *testing.T) {
 	var putPath string
 	var putBody string
