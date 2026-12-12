@@ -135,14 +135,16 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 		return nil, fmt.Errorf("release %q: %w", rel.TagName, err)
 	}
 	force := p.ForceCheck != nil && p.ForceCheck()
-	switch CompareVersions(manifest.Version, req.CurrentVersion) {
-	case 0:
-		p.consumeForce()
-		return nil, nil
-	case -1:
-		if !force {
+	if current := strings.TrimSpace(req.CurrentVersion); current != "" {
+		switch CompareVersions(manifest.Version, current) {
+		case 0:
 			p.consumeForce()
 			return nil, nil
+		case -1:
+			if !force {
+				p.consumeForce()
+				return nil, nil
+			}
 		}
 	}
 

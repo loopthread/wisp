@@ -119,6 +119,17 @@ func TestManifestProviderCheckAndDownload(t *testing.T) {
 	}
 }
 
+func TestManifestProviderEmptyCurrentVersionOffersRelease(t *testing.T) {
+	p, _ := newTestProvider(t, "stable", "0.2.0")
+	rel, err := p.Check(context.Background(), updater.CheckRequest{Platform: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel == nil || rel.Version != "0.2.0" {
+		t.Fatalf("an unknown current version should accept the release, got %+v", rel)
+	}
+}
+
 func TestManifestProviderUpToDate(t *testing.T) {
 	p, _ := newTestProvider(t, "stable", "0.2.0")
 	rel, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.2.0", Platform: "linux", Arch: "amd64"})
