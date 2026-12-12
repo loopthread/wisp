@@ -232,12 +232,11 @@ func DeleteKey(bridgeID string) error {
 	// then only means there is no keychain to clean up, not that the key
 	// survived in the usable store.
 	credentialMu.Lock()
-	m, p, err := loadCredentialFile()
-	if err != nil {
-		credentialMu.Unlock()
-		return fmt.Errorf("load credentials fallback: %w", err)
+	m, p, fallbackErr := loadCredentialFile()
+	hadFallback := false
+	if fallbackErr == nil {
+		_, hadFallback = m[bridgeID]
 	}
-	_, hadFallback := m[bridgeID]
 	if hadFallback {
 		delete(m, bridgeID)
 		data, err := json.Marshal(m)
@@ -246,11 +245,22 @@ func DeleteKey(bridgeID string) error {
 		}
 		if err != nil {
 			credentialMu.Unlock()
-			return err
+			return errors.Join(err, deleteKeychainKey(bridgeID, false))
 		}
 	}
 	credentialMu.Unlock()
 
+	keychainErr := deleteKeychainKey(bridgeID, hadFallback)
+	if fallbackErr != nil {
+		return errors.Join(fmt.Errorf("load credentials fallback: %w", fallbackErr), keychainErr)
+	}
+	return keychainErr
+}
+
+// deleteKeychainKey removes one keychain entry. hadFallback means the key was
+// also removed from the 0600 fallback file, so a keychain that is unavailable
+// (or otherwise refuses the delete) has nothing left to expose to Wisp.
+func deleteKeychainKey(bridgeID string, hadFallback bool) error {
 	if err := keyring.Delete(keyringService, bridgeID); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		if hadFallback {
 			log.Printf("store: removed fallback key for %s; OS keychain delete failed: %v", bridgeID, err)

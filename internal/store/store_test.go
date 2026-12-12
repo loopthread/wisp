@@ -117,6 +117,24 @@ func TestDeleteKeySucceedsWhenKeychainUnavailable(t *testing.T) {
 	}
 }
 
+func TestDeleteKeyStillClearsKeychainWhenFallbackIsMalformed(t *testing.T) {
+	dir := isolateConfigDir(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	if err := SaveKey("bridge-1", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteKey("bridge-1"); err == nil {
+		t.Fatal("expected the malformed fallback file to be reported")
+	}
+	if _, err := keyring.Get(keyringService, "bridge-1"); err == nil {
+		t.Fatal("keychain entry was not deleted despite the fallback error")
+	}
+}
+
 func TestMalformedFallbackFileReturnsError(t *testing.T) {
 	dir := isolateConfigDir(t)
 	keyring.MockInitWithError(errors.New("no keychain"))
