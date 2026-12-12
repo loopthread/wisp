@@ -392,6 +392,11 @@ func (s *WispService) Forget() ActionResultDTO {
 		return ActionResultDTO{Error: "could not read the saved Bridge configuration: " + err.Error()}
 	}
 	bridgeID := cfg.BridgeID
+	if bridgeID == "" {
+		// Older configs stored the key under the host because pairing did
+		// not always have a Bridge ID.
+		bridgeID = cfg.BridgeHost
+	}
 	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.BridgeHost = ""
 		cfg.BridgeID = ""

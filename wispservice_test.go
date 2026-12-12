@@ -115,6 +115,25 @@ func TestForgetClearsBridgeAndInvokesTeardown(t *testing.T) {
 	}
 }
 
+func TestForgetRemovesLegacyHostKey(t *testing.T) {
+	isolateServiceConfig(t)
+	cfg := &store.Config{BridgeHost: "bridge.local", CertFingerprint: "pin"}
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveKey("bridge.local", "application-key"); err != nil {
+		t.Fatal(err)
+	}
+	service := NewWispService()
+	result := service.Forget()
+	if !result.Success {
+		t.Fatalf("Forget failed: %s", result.Error)
+	}
+	if _, err := store.LoadKey("bridge.local"); err == nil {
+		t.Fatal("legacy host key still exists after Forget")
+	}
+}
+
 func TestSetDefaultRoomPropagatesPersistenceFailure(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "not-a-directory")
