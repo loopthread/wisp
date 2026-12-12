@@ -167,16 +167,16 @@ func (h *Hub) Refresh() error {
 		h.lastError = fetchErr.Error()
 	}
 	h.refreshing = false
-	changed := false
 	for _, batch := range h.pendingEvents {
-		changed = h.applyEventLocked(batch) || changed
+		h.applyEventLocked(batch)
 	}
 	h.pendingEvents = nil
 	h.mu.Unlock()
 
-	if changed || fetchErr == nil {
-		h.notify()
-	}
+	// Always notify: a failed refresh changes reachable/lastError even when
+	// no queued event changed the snapshot, and the window and tray must see
+	// the connection loss without waiting for another event.
+	h.notify()
 	return fetchErr
 }
 

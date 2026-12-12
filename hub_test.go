@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,6 +221,49 @@ func TestFallbackRoomBrightnessUsesAverage(t *testing.T) {
 	state := hub.StateOf(hub.rooms[0])
 	if !state.HasBrightness || state.Brightness != 40 {
 		t.Fatalf("fallback brightness = %+v, want average 40", state)
+	}
+}
+
+func TestRefreshFailureNotifiesConnectionLoss(t *testing.T) {
+	var fail atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "bridge unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/room"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/grouped_light"), strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	hub := NewHub(hue.NewClient(strings.TrimPrefix(server.URL, "https://"), "k", hue.CertificateFingerprint(server.Certificate())), &store.Config{})
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	hub.setStreamConnected(true)
+	select {
+	case <-hub.notifyCh: // drain the connect notification
+	default:
+	}
+
+	fail.Store(true)
+	if err := hub.Refresh(); err == nil {
+		t.Fatal("expected the refresh to fail")
+	}
+	select {
+	case <-hub.notifyCh:
+	default:
+		t.Fatal("a failed refresh should notify the tray and window")
+	}
+	if hub.Connected() {
+		t.Fatal("a failed refresh should mark the bridge unreachable")
 	}
 }
 
