@@ -116,3 +116,4 @@ runs:
       with:
         name: release-${{ inputs.target }}
         path: ${{ steps.package.outputs.asset }}
+        if-no-files-found: error
