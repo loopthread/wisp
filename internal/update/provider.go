@@ -30,6 +30,13 @@ type ManifestProvider struct {
 	Channel    func() string
 	BaseURL    string
 	Client     *http.Client
+
+	// ForceCheck reports an explicit channel switch that is waiting for its
+	// first successful check. While it is set, the target channel's newest
+	// release is offered even when SemVer treats it as a downgrade.
+	ForceCheck func() bool
+	// ConsumeForce clears the switch after Check has reached a decision.
+	ConsumeForce func()
 }
 
 // NewManifestProvider returns a provider for repo. channel is consulted on
@@ -82,6 +89,12 @@ func (p *ManifestProvider) releaseURL() string {
 	return fmt.Sprintf("%s/repos/%s/releases/latest", p.baseURL(), p.Repository)
 }
 
+func (p *ManifestProvider) consumeForce() {
+	if p.ConsumeForce != nil {
+		p.ConsumeForce()
+	}
+}
+
 // githubRelease is the subset of the GitHub releases API we use.
 type githubRelease struct {
 	TagName string `json:"tag_name"`
@@ -121,8 +134,16 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 	if err != nil {
 		return nil, fmt.Errorf("release %q: %w", rel.TagName, err)
 	}
-	if !IsNewer(manifest.Version, req.CurrentVersion) {
+	force := p.ForceCheck != nil && p.ForceCheck()
+	switch CompareVersions(manifest.Version, req.CurrentVersion) {
+	case 0:
+		p.consumeForce()
 		return nil, nil
+	case -1:
+		if !force {
+			p.consumeForce()
+			return nil, nil
+		}
 	}
 
 	target, ok := Target(req.Platform, req.Arch)
@@ -145,6 +166,7 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 	if err != nil || len(digest) != sha256.Size {
 		return nil, fmt.Errorf("asset %s has an invalid sha256", name)
 	}
+	p.consumeForce()
 
 	return &updater.Release{
 		Version:     strings.TrimPrefix(manifest.Version, "v"),

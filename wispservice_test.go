@@ -174,6 +174,31 @@ func TestBuildUpdateStatusPrefersLiveState(t *testing.T) {
 	}
 }
 
+func TestSetUpdateChannelForcesOneCheck(t *testing.T) {
+	isolateServiceConfig(t)
+	service := NewWispService()
+
+	if result := service.SetUpdateChannel("stable"); !result.Success {
+		t.Fatalf("set channel: %+v", result)
+	}
+	if service.forceNextUpdateCheck() {
+		t.Fatal("selecting the current channel must not force a downgrade check")
+	}
+	if result := service.SetUpdateChannel("unstable"); !result.Success {
+		t.Fatalf("set channel: %+v", result)
+	}
+	if !service.forceNextUpdateCheck() {
+		t.Fatal("changing channels should force the next check")
+	}
+	service.consumeUpdateForce()
+	if result := service.SetUpdateChannel("unstable"); !result.Success {
+		t.Fatalf("set channel: %+v", result)
+	}
+	if service.forceNextUpdateCheck() {
+		t.Fatal("reselecting the same channel must not force another check")
+	}
+}
+
 func TestUpdateChannelPersists(t *testing.T) {
 	isolateServiceConfig(t)
 	service := NewWispService()

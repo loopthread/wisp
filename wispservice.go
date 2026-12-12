@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -149,9 +150,10 @@ type WispService struct {
 	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
 
-	updateMu   sync.Mutex
-	updater    *updater.Updater
-	lastUpdate *UpdateStatusDTO
+	updateMu    sync.Mutex
+	updater     *updater.Updater
+	lastUpdate  *UpdateStatusDTO
+	updateForce atomic.Bool
 }
 
 func NewWispService() *WispService { return &WispService{} }
@@ -571,17 +573,29 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 	if channel != "stable" && channel != "unstable" {
 		return ActionResultDTO{Error: "unknown update channel"}
 	}
+	previous := s.updateChannel()
 	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.UpdateChannel = channel
 		return nil
 	}); err != nil {
 		return ActionResultDTO{Error: err.Error()}
 	}
+	if previous != channel {
+		// An explicit switch must offer the target channel's newest build
+		// even when SemVer calls it a downgrade.
+		s.updateForce.Store(true)
+	}
 	s.updateMu.Lock()
 	s.lastUpdate = nil
 	s.updateMu.Unlock()
 	return ActionResultDTO{Success: true}
 }
+
+// forceNextUpdateCheck reports a channel switch that has not been checked yet.
+// It runs on the updater goroutine; the flag itself is atomic.
+func (s *WispService) forceNextUpdateCheck() bool { return s.updateForce.Load() }
+
+func (s *WispService) consumeUpdateForce() { s.updateForce.Store(false) }
 
 // UpdateStatus reports the updater state and the last check result.
 func (s *WispService) UpdateStatus() UpdateStatusDTO {

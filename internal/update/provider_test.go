@@ -190,6 +190,54 @@ func TestManifestProviderDownloadRejectsWrongSize(t *testing.T) {
 	}
 }
 
+func TestManifestProviderForceAllowsChannelSwitchDowngrade(t *testing.T) {
+	p, _ := newTestProvider(t, "unstable", "0.1.0")
+	forced := true
+	consumed := 0
+	p.ForceCheck = func() bool { return forced }
+	p.ConsumeForce = func() { forced = false; consumed++ }
+
+	req := updater.CheckRequest{CurrentVersion: "0.2.0", Platform: "linux", Arch: "amd64"}
+	rel, err := p.Check(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel == nil || rel.Version != "0.1.0" {
+		t.Fatalf("explicit switch should offer 0.1.0 despite 0.2.0 being current, got %+v", rel)
+	}
+	if forced || consumed != 1 {
+		t.Fatalf("force flag not consumed: forced=%v consumed=%d", forced, consumed)
+	}
+
+	// A later check on the same channel is a normal SemVer comparison again.
+	rel, err = p.Check(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel != nil {
+		t.Fatalf("downgrade should not be offered twice, got %+v", rel)
+	}
+}
+
+func TestManifestProviderForceSkipsSameVersion(t *testing.T) {
+	p, _ := newTestProvider(t, "stable", "0.2.0")
+	forced := true
+	consumed := 0
+	p.ForceCheck = func() bool { return forced }
+	p.ConsumeForce = func() { forced = false; consumed++ }
+
+	rel, err := p.Check(context.Background(), updater.CheckRequest{CurrentVersion: "0.2.0", Platform: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel != nil {
+		t.Fatalf("same version must not be offered as an update, got %+v", rel)
+	}
+	if forced || consumed != 1 {
+		t.Fatalf("force flag not consumed: forced=%v consumed=%d", forced, consumed)
+	}
+}
+
 func TestManifestProviderDownloadIgnoresClientTimeout(t *testing.T) {
 	const payload = "slow payload"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

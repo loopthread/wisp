@@ -214,11 +214,12 @@ func main() {
 	})
 
 	service.setUpdater(app.Updater)
+	provider := update.NewManifestProvider(update.Repository, service.updateChannel)
+	provider.ForceCheck = service.forceNextUpdateCheck
+	provider.ConsumeForce = service.consumeUpdateForce
 	if err := app.Updater.Init(updater.Config{
 		CurrentVersion: appVersion,
-		Providers: []updater.Provider{
-			update.NewManifestProvider(update.Repository, service.updateChannel),
-		},
+		Providers:      []updater.Provider{provider},
 	}); err != nil {
 		log.Printf("wisp: updater unavailable: %v", err)
 	}
