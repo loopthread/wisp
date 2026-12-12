@@ -41,6 +41,26 @@ func TestGetStateUsesCachedBridgeIdentity(t *testing.T) {
 	}
 }
 
+func TestGetStateMarksFallbackDefaultRoom(t *testing.T) {
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	hub.mu.Lock()
+	hub.cfg.DefaultRoomID = "room-that-was-deleted"
+	hub.mu.Unlock()
+
+	service := NewWispService()
+	service.setHub(hub)
+	state := service.GetState()
+	if len(state.Rooms) != 1 {
+		t.Fatalf("unexpected rooms: %+v", state.Rooms)
+	}
+	if !state.Rooms[0].IsDefault {
+		t.Fatal("the first room should be marked default when the saved room is gone")
+	}
+}
+
 func TestPairStoresCertificatePinAndBootstraps(t *testing.T) {
 	isolateServiceConfig(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

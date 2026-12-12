@@ -294,8 +294,19 @@ func (s *WispService) GetState() StateDTO {
 	rooms := append([]hue.Room(nil), snapshot.Rooms...)
 	sort.Slice(rooms, func(i, j int) bool { return rooms[i].Metadata.Name < rooms[j].Metadata.Name })
 	defaultRoomID := snapshot.DefaultRoomID
-	if defaultRoomID == "" && len(rooms) > 0 {
-		defaultRoomID = rooms[0].ID
+	if len(rooms) > 0 {
+		found := false
+		for _, room := range rooms {
+			if room.ID == defaultRoomID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Match Hub.DefaultRoom: when the saved room is gone (or was
+			// never set), the first room alphabetically is the default.
+			defaultRoomID = rooms[0].ID
+		}
 	}
 	for _, room := range rooms {
 		roomLights := snapshotRoomLights(snapshot, room)
