@@ -36,7 +36,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - id: base
         run: |
           base=$(python3 -c "import re,pathlib;print(re.search(r'var appVersion = \"([^\"]+)\"', pathlib.Path('main.go').read_text()).group(1))")
@@ -62,7 +62,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/build-wisp
         with:
           version: ${{ needs.version.outputs.version }}
