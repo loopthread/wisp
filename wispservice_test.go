@@ -61,6 +61,53 @@ func TestGetStateMarksFallbackDefaultRoom(t *testing.T) {
 	}
 }
 
+func TestGetStateReportsWaitingForKey(t *testing.T) {
+	service := NewWispService()
+	service.setBridgeIdentity("bridge.local", "bridge-1")
+	service.setPendingBridgeError("waiting for the saved Bridge key")
+	state := service.GetState()
+	if !state.Paired || !state.WaitingForKey || state.Connected {
+		t.Fatalf("unexpected pending state: %+v", state)
+	}
+	if state.Bridge == nil || state.Bridge.Host != "bridge.local" || state.Bridge.BridgeID != "bridge-1" {
+		t.Fatalf("pending state lost the Bridge identity: %+v", state.Bridge)
+	}
+	if state.Error != "waiting for the saved Bridge key" {
+		t.Fatalf("pending error = %q", state.Error)
+	}
+
+	hub, _ := newTestHub(t)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	service.setHub(hub)
+	state = service.GetState()
+	if state.WaitingForKey || state.Error != "" {
+		t.Fatalf("a live hub should clear the pending state: %+v", state)
+	}
+}
+
+func TestBridgeTargetReportsUnavailableKey(t *testing.T) {
+	isolateServiceConfig(t)
+	if err := store.SaveConfig(&store.Config{
+		BridgeHost:      "bridge.local",
+		BridgeID:        "bridge-1",
+		CertFingerprint: "pin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keyring.MockInitWithError(errors.New("keychain is locked"))
+	t.Cleanup(keyring.MockInit)
+
+	host, bridgeID, key, fingerprint, configured, keyErr := bridgeTarget()
+	if configured || keyErr == nil || !errors.Is(keyErr, store.ErrKeyUnavailable) {
+		t.Fatalf("expected a pending keychain failure, got configured=%v err=%v", configured, keyErr)
+	}
+	if host != "bridge.local" || bridgeID != "bridge-1" || key != "" || fingerprint != "pin" {
+		t.Fatalf("bridge identity was lost: %q %q %q %q", host, bridgeID, key, fingerprint)
+	}
+}
+
 func TestPairStoresCertificatePinAndBootstraps(t *testing.T) {
 	isolateServiceConfig(t)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

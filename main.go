@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -59,6 +60,8 @@ type runtime struct {
 	mu         sync.Mutex
 	hub        *Hub
 	cancel     context.CancelFunc
+	waitCancel context.CancelFunc
+	waitToken  uint64
 	generation uint64
 	lastCol    color.RGBA
 	lastBri    float64
@@ -73,13 +76,73 @@ func (r *runtime) actions() trayActions {
 	}
 }
 
+var errRuntimeChanged = errors.New("bridge state changed while waiting for the key")
+
+// cancelWaitLocked stops a pending keychain wait. Callers must hold r.mu.
+func (r *runtime) cancelWaitLocked() {
+	if r.waitCancel != nil {
+		r.waitCancel()
+		r.waitCancel = nil
+	}
+	r.waitToken++
+}
+
+func (r *runtime) cancelWaitingForKey() {
+	r.mu.Lock()
+	r.cancelWaitLocked()
+	r.mu.Unlock()
+}
+
+// loadBridgeCredentials resolves the key and config used to start a hub.
+func loadBridgeCredentials(bridgeID string) (string, *store.Config, error) {
+	key := os.Getenv("WISP_HUE_KEY")
+	if key == "" {
+		loaded, err := store.LoadKey(bridgeID)
+		if err != nil {
+			return "", nil, fmt.Errorf("load bridge key: %w", err)
+		}
+		key = loaded
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return "", nil, fmt.Errorf("load bridge config: %w", err)
+	}
+	return key, cfg, nil
+}
+
 // bootstrap starts (or restarts) live control for a paired Bridge.
 func (r *runtime) bootstrap(host, bridgeID, fingerprint string) error {
+	r.cancelWaitingForKey()
+	key, cfg, err := loadBridgeCredentials(bridgeID)
+	if err != nil {
+		return err
+	}
+	return r.bootstrapWithKey(host, bridgeID, fingerprint, key, cfg, nil)
+}
+
+// bootstrapKey is bootstrap with credentials already resolved at startup.
+func (r *runtime) bootstrapKey(host, bridgeID, fingerprint, key string) error {
+	r.cancelWaitingForKey()
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("load bridge config: %w", err)
+	}
+	return r.bootstrapWithKey(host, bridgeID, fingerprint, key, cfg, nil)
+}
+
+// bootstrapWithKey starts live control with credentials already loaded.
+// expected, when non-nil, aborts if another bootstrap or teardown happened
+// while the caller was waiting for the keychain.
+func (r *runtime) bootstrapWithKey(host, bridgeID, fingerprint, key string, cfg *store.Config, expected *uint64) error {
 	if fingerprint == "" {
 		return fmt.Errorf("bridge certificate pin is missing; pair again")
 	}
 
 	r.mu.Lock()
+	if expected != nil && r.generation != *expected {
+		r.mu.Unlock()
+		return errRuntimeChanged
+	}
 	if r.cancel != nil {
 		r.cancel()
 		r.cancel = nil
@@ -95,19 +158,6 @@ func (r *runtime) bootstrap(host, bridgeID, fingerprint string) error {
 	r.mu.Unlock()
 	r.service.setHub(nil)
 	r.service.setBridgeIdentity("", "")
-
-	key := os.Getenv("WISP_HUE_KEY")
-	if key == "" {
-		loaded, err := store.LoadKey(bridgeID)
-		if err != nil {
-			return fmt.Errorf("load bridge key: %w", err)
-		}
-		key = loaded
-	}
-	cfg, err := store.LoadConfig()
-	if err != nil {
-		return fmt.Errorf("load bridge config: %w", err)
-	}
 
 	hub := NewHub(hue.NewClient(host, key, fingerprint), cfg)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -125,10 +175,56 @@ func (r *runtime) bootstrap(host, bridgeID, fingerprint string) error {
 	return nil
 }
 
+// waitForKey retries the saved Bridge key until the login keychain becomes
+// available. It stops if another pairing or teardown supersedes it.
+func (r *runtime) waitForKey(host, bridgeID, fingerprint string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.mu.Lock()
+	r.cancelWaitLocked()
+	r.waitCancel = cancel
+	r.waitToken++
+	token := r.waitToken
+	generation := r.generation
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if r.waitToken == token {
+			r.waitCancel = nil
+		}
+		r.mu.Unlock()
+		cancel()
+	}()
+
+	delay := 2 * time.Second
+	for {
+		key, cfg, err := loadBridgeCredentials(bridgeID)
+		if err == nil {
+			err = r.bootstrapWithKey(host, bridgeID, fingerprint, key, cfg, &generation)
+			if err == nil {
+				log.Printf("wisp: saved Bridge key became available; live control started")
+				return
+			}
+			if errors.Is(err, errRuntimeChanged) {
+				return
+			}
+		}
+		log.Printf("wisp: waiting for the saved Bridge key: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay < 30*time.Second {
+			delay *= 2
+		}
+	}
+}
+
 // teardown stops live control (bridge forgotten).
 func (r *runtime) teardown() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.cancelWaitLocked()
 	r.generation++
 	if r.cancel != nil {
 		r.cancel()
@@ -273,12 +369,29 @@ func main() {
 	t.AttachWindow(window).WindowOffset(5)
 	t.OnRightClick(func() { t.ShowMenu() })
 
-	if host, bridgeID, _, fingerprint, configured := bridgeTarget(); configured {
+	host, bridgeID, key, fingerprint, configured, keyErr := bridgeTarget()
+	switch {
+	case configured:
 		service.setBridgeIdentity(host, bridgeID)
-		if err := r.bootstrap(host, bridgeID, fingerprint); err != nil {
+		if err := r.bootstrapKey(host, bridgeID, fingerprint, key); err != nil {
+			service.setBridgeIdentity(host, bridgeID)
+			service.setPendingBridgeError(err.Error())
 			log.Printf("wisp: bootstrap failed: %v", err)
+			if errors.Is(err, store.ErrKeyUnavailable) {
+				t.SetMenu(buildWaitingMenu(app, r.actions()))
+				go r.waitForKey(host, bridgeID, fingerprint)
+			}
 		}
-	} else {
+	case errors.Is(keyErr, store.ErrKeyUnavailable):
+		// At login the desktop keychain (KWallet, GNOME Keyring) may still be
+		// starting. Keep the saved pairing and wait instead of prompting for
+		// a new one.
+		service.setBridgeIdentity(host, bridgeID)
+		service.setPendingBridgeError("waiting for the saved Bridge key from the OS keychain")
+		t.SetMenu(buildWaitingMenu(app, r.actions()))
+		log.Printf("wisp: waiting for the saved Bridge key: %v", keyErr)
+		go r.waitForKey(host, bridgeID, fingerprint)
+	default:
 		log.Printf("wisp: not paired yet (open Wisp to set up)")
 	}
 	go r.flickerLoop()

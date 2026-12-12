@@ -88,6 +88,7 @@ export interface RoomDTO {
 
 export interface StateDTO {
     "Paired": boolean;
+    "WaitingForKey": boolean;
     "Connected": boolean;
     "Bridge": BridgeDTO | null;
     "Rooms": RoomDTO[] | null;

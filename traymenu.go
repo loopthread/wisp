@@ -25,6 +25,17 @@ func buildUnpairedMenu(app *application.App, actions trayActions) *application.M
 	return menu
 }
 
+// buildWaitingMenu is shown while a paired Bridge's key is waiting for the
+// desktop keychain (usually during login).
+func buildWaitingMenu(app *application.App, actions trayActions) *application.Menu {
+	menu := app.NewMenu()
+	menu.Add("Wisp — waiting for Bridge key").SetEnabled(false)
+	menu.AddSeparator()
+	menu.Add("Open Wisp…").OnClick(func(*application.Context) { actions.openWindow() })
+	menu.Add("Quit Wisp").OnClick(func(*application.Context) { actions.quit() })
+	return menu
+}
+
 func roomSupports(lights []hue.Light) (dim, temp, col bool) {
 	for _, l := range lights {
 		if l.SupportsDimming() {

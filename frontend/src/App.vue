@@ -70,6 +70,7 @@ const controlsDisabled = computed(() => !state.value?.Connected || pending.value
 const setupBusy = computed(() => discovering.value || pairing.value)
 const connectionLabel = computed(() => {
   if (state.value?.Connected) return 'Connected'
+  if (state.value?.WaitingForKey) return 'Waiting for keychain'
   return state.value?.Error ? 'Disconnected' : 'Reconnecting…'
 })
 
@@ -172,6 +173,7 @@ async function pair(bridge: DiscoveredDTO) {
     setupStatus.value = ''
     if (!result.Success) {
       error.value = result.Error || 'Pairing failed — try again.'
+      await load()
       return
     }
     bridges.value = []
@@ -197,7 +199,7 @@ async function forget() {
     bridges.value = []
     selectedId.value = ''
     confirmForget.value = false
-    state.value = { Paired: false, Connected: false, Bridge: null, Rooms: [], Lights: [], Error: '' }
+    state.value = { Paired: false, WaitingForKey: false, Connected: false, Bridge: null, Rooms: [], Lights: [], Error: '' }
     await load()
   } catch (reason) {
     error.value = errorMessage(reason, 'Could not forget the Bridge.')
@@ -431,6 +433,7 @@ onBeforeUnmount(() => {
             <span v-if="room.IsDefault" class="chip">default</span>
           </button>
         </nav>
+        <p v-else-if="state.WaitingForKey" class="dim small">Waiting for the saved Bridge key…</p>
         <p v-else class="dim small">No rooms found on this Bridge.</p>
 
         <div class="rail-actions">
@@ -565,6 +568,10 @@ onBeforeUnmount(() => {
           <p v-else class="dim empty-room">No lights in this room.</p>
         </template>
 
+        <section v-else-if="state.WaitingForKey" class="empty-state">
+          <h2>Waiting for the Bridge key</h2>
+          <p class="dim">{{ state.Error || 'Wisp will connect when the desktop keychain is ready.' }}</p>
+        </section>
         <section v-else class="empty-state">
           <h2>No rooms found</h2>
           <p class="dim">Wisp can still control any lights that aren’t assigned to a room.</p>

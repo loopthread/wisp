@@ -102,6 +102,24 @@ func TestSaveKeyHandlesNullFallbackFile(t *testing.T) {
 	}
 }
 
+func TestLoadKeyReportsAnUnavailableKeychain(t *testing.T) {
+	isolateConfigDir(t)
+	keyring.MockInitWithError(errors.New("keychain is locked"))
+	t.Cleanup(keyring.MockInit)
+	if _, err := LoadKey("bridge-1"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("expected ErrKeyUnavailable, got %v", err)
+	}
+}
+
+func TestLoadKeyMissingKeyIsNotUnavailable(t *testing.T) {
+	isolateConfigDir(t)
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+	if _, err := LoadKey("bridge-1"); err == nil || errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("expected a missing-key error, got %v", err)
+	}
+}
+
 func TestDeleteKeySucceedsWhenKeychainUnavailable(t *testing.T) {
 	isolateConfigDir(t)
 	keyring.MockInitWithError(errors.New("no keychain"))

@@ -26,6 +26,11 @@ var (
 	errNilConfig   = errors.New("config must not be nil")
 	errEmptyBridge = errors.New("bridge ID must not be empty")
 	errEmptyKey    = errors.New("application key must not be empty")
+
+	// ErrKeyUnavailable means the key may exist but the OS keychain cannot
+	// be read right now, for example while it is still starting at login.
+	// Callers can retry instead of treating the Bridge as unpaired.
+	ErrKeyUnavailable = errors.New("application key is temporarily unavailable")
 )
 
 // Config holds non-secret preferences. The application key is never
@@ -200,25 +205,33 @@ func SaveKey(bridgeID, key string) error {
 }
 
 // LoadKey retrieves the application key, trying the OS keychain first,
-// then the fallback file.
+// then the fallback file. An unavailable keychain is reported as
+// ErrKeyUnavailable so startup can wait for the desktop session to finish
+// bringing the keychain up; a genuinely missing key is a plain error.
 func LoadKey(bridgeID string) (string, error) {
 	if bridgeID == "" {
 		return "", errEmptyBridge
 	}
-	if key, err := keyring.Get(keyringService, bridgeID); err == nil {
+	key, keyErr := keyring.Get(keyringService, bridgeID)
+	if keyErr == nil {
 		return key, nil
 	}
 	credentialMu.Lock()
-	m, _, err := loadCredentialFile()
+	m, _, fallbackErr := loadCredentialFile()
 	credentialMu.Unlock()
-	if err != nil {
-		return "", fmt.Errorf("no stored application key for bridge %s: %w", bridgeID, err)
+	if fallbackErr != nil {
+		if keyErr != nil && !errors.Is(keyErr, keyring.ErrNotFound) {
+			return "", fmt.Errorf("%w for bridge %s: %v", ErrKeyUnavailable, bridgeID, errors.Join(keyErr, fallbackErr))
+		}
+		return "", fmt.Errorf("load credentials fallback for bridge %s: %w", bridgeID, fallbackErr)
 	}
-	key, ok := m[bridgeID]
-	if !ok || key == "" {
-		return "", fmt.Errorf("no stored application key for bridge %s", bridgeID)
+	if key, ok := m[bridgeID]; ok && key != "" {
+		return key, nil
 	}
-	return key, nil
+	if keyErr != nil && !errors.Is(keyErr, keyring.ErrNotFound) {
+		return "", fmt.Errorf("%w for bridge %s: %v", ErrKeyUnavailable, bridgeID, keyErr)
+	}
+	return "", fmt.Errorf("no stored application key for bridge %s", bridgeID)
 }
 
 // DeleteKey removes the application key from both stores.

@@ -65,12 +65,13 @@ type RoomDTO struct {
 }
 
 type StateDTO struct {
-	Paired    bool
-	Connected bool
-	Bridge    *BridgeDTO
-	Rooms     []RoomDTO
-	Lights    []LightDTO
-	Error     string
+	Paired        bool
+	WaitingForKey bool
+	Connected     bool
+	Bridge        *BridgeDTO
+	Rooms         []RoomDTO
+	Lights        []LightDTO
+	Error         string
 }
 
 type DiscoveredDTO struct {
@@ -147,6 +148,7 @@ type WispService struct {
 	hubState    *Hub
 	bridgeHost  string
 	bridgeID    string
+	pendingErr  string
 	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
 
@@ -162,6 +164,9 @@ func NewWispService() *WispService { return &WispService{} }
 func (s *WispService) setHub(h *Hub) {
 	s.mu.Lock()
 	s.hubState = h
+	if h != nil {
+		s.pendingErr = ""
+	}
 	s.mu.Unlock()
 }
 
@@ -175,6 +180,9 @@ func (s *WispService) setBridgeIdentity(host, bridgeID string) {
 	s.mu.Lock()
 	s.bridgeHost = host
 	s.bridgeID = bridgeID
+	if host == "" && bridgeID == "" {
+		s.pendingErr = ""
+	}
 	s.mu.Unlock()
 }
 
@@ -184,9 +192,23 @@ func (s *WispService) bridgeIdentity() (string, string) {
 	return s.bridgeHost, s.bridgeID
 }
 
-// bridgeTarget resolves host, key and certificate pin from env overrides
-// (dev) or stored config.
-func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool) {
+func (s *WispService) setPendingBridgeError(message string) {
+	s.mu.Lock()
+	s.pendingErr = message
+	s.mu.Unlock()
+}
+
+func (s *WispService) pendingBridgeError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pendingErr
+}
+
+// bridgeTarget resolves the stored Bridge identity and certificate pin.
+// A non-nil keyErr with host and fingerprint set means the Bridge is paired
+// but its key cannot be read yet (typically the login keychain is still
+// starting); the caller can retry instead of treating it as unpaired.
+func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool, keyErr error) {
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		log.Printf("wisp: load config: %v", err)
@@ -201,24 +223,24 @@ func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool) {
 		fingerprint = envFingerprint
 	}
 	if envKey := os.Getenv("WISP_HUE_KEY"); envKey != "" {
-		return host, bridgeID, envKey, fingerprint, host != "" && fingerprint != ""
+		return host, bridgeID, envKey, fingerprint, host != "" && fingerprint != "", nil
 	}
 	if host == "" {
-		return "", "", "", "", false
+		return "", "", "", "", false, nil
 	}
 	if bridgeID == "" {
 		bridgeID = host
 	}
 	if fingerprint == "" {
 		log.Printf("wisp: bridge has no saved certificate pin; open Wisp to pair again")
-		return host, bridgeID, "", "", false
+		return host, bridgeID, "", "", false, nil
 	}
 	key, err = store.LoadKey(bridgeID)
 	if err != nil {
 		log.Printf("wisp: %v", err)
-		return host, bridgeID, "", fingerprint, false
+		return host, bridgeID, "", fingerprint, false, err
 	}
-	return host, bridgeID, key, fingerprint, true
+	return host, bridgeID, key, fingerprint, true, nil
 }
 
 func colorHex(color *hue.Color) string {
@@ -232,11 +254,29 @@ func colorHex(color *hue.Color) string {
 // GetState returns a coherent snapshot without performing network or keychain I/O.
 func (s *WispService) GetState() StateDTO {
 	h := s.hub()
+	host, bridgeID := s.bridgeIdentity()
 	if h == nil {
-		return StateDTO{Paired: false, Rooms: []RoomDTO{}, Lights: []LightDTO{}}
+		if host == "" && bridgeID == "" {
+			return StateDTO{Paired: false, Rooms: []RoomDTO{}, Lights: []LightDTO{}}
+		}
+		// A stored Bridge whose key is not readable yet is still paired:
+		// the window waits for the keychain instead of offering setup again.
+		return StateDTO{
+			Paired:        true,
+			WaitingForKey: true,
+			Connected:     false,
+			Bridge: &BridgeDTO{
+				ProductName: "Hue Bridge",
+				Name:        "Hue Bridge",
+				Host:        host,
+				BridgeID:    bridgeID,
+			},
+			Rooms:  []RoomDTO{},
+			Lights: []LightDTO{},
+			Error:  s.pendingBridgeError(),
+		}
 	}
 	snapshot := h.Snapshot()
-	host, bridgeID := s.bridgeIdentity()
 	state := StateDTO{
 		Paired:    true,
 		Connected: snapshot.Connected,
@@ -387,6 +427,8 @@ func (s *WispService) Pair(host, bridgeID string) ActionResultDTO {
 	s.setBridgeIdentity(host, account)
 	if s.OnPaired != nil {
 		if err := s.OnPaired(host, account, fingerprint); err != nil {
+			s.setBridgeIdentity(host, account)
+			s.setPendingBridgeError(err.Error())
 			return ActionResultDTO{Error: "paired, but live control could not start: " + err.Error()}
 		}
 	}
