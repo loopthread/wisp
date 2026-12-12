@@ -116,7 +116,9 @@ func (r *githubRelease) assetURL(name string) (string, bool) {
 }
 
 // Check reads the channel's manifest and returns the release for this
-// platform when it is newer than the running version.
+// platform when it is newer than the running version. An explicit channel
+// switch may offer the target channel's newest build even when SemVer treats
+// it as a downgrade.
 func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
 	var rel githubRelease
 	if err := p.getJSON(ctx, p.releaseURL(), &rel); err != nil {
