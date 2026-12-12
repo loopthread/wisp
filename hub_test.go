@@ -248,9 +248,13 @@ func TestRefreshFailureNotifiesConnectionLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub.setStreamConnected(true)
-	select {
-	case <-hub.notifyCh: // drain the connect notification
-	default:
+drain:
+	for {
+		select {
+		case <-hub.notifyCh: // drain successful-refresh and connect notifications
+		default:
+			break drain
+		}
 	}
 
 	fail.Store(true)
