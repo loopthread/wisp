@@ -585,19 +585,26 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 
 // UpdateStatus reports the updater state and the last check result.
 func (s *WispService) UpdateStatus() UpdateStatusDTO {
-	dto := UpdateStatusDTO{CurrentVersion: appVersion, Channel: s.updateChannel(), State: "unconfigured"}
+	channel := s.updateChannel()
+	state := "unconfigured"
 	if u := s.getUpdater(); u != nil {
-		dto.State = string(u.State())
+		state = string(u.State())
 	}
 	s.updateMu.Lock()
-	if last := s.lastUpdate; last != nil {
-		dto.Available, dto.Version = last.Available, last.Version
-		dto.Notes, dto.Error = last.Notes, last.Error
-		if last.State != "" {
-			dto.State = last.State
-		}
-	}
+	dto := buildUpdateStatus(appVersion, channel, state, s.lastUpdate)
 	s.updateMu.Unlock()
+	return dto
+}
+
+// buildUpdateStatus merges the live updater phase with the last check result.
+// The live phase wins: a release that was "available" is no longer offerable
+// once the updater has staged it and is waiting for a restart.
+func buildUpdateStatus(currentVersion, channel, state string, last *UpdateStatusDTO) UpdateStatusDTO {
+	dto := UpdateStatusDTO{CurrentVersion: currentVersion, Channel: channel, State: state}
+	if last != nil {
+		dto.Version, dto.Notes, dto.Error = last.Version, last.Notes, last.Error
+		dto.Available = state == string(updater.StateAvailable) && last.Available
+	}
 	return dto
 }
 
@@ -610,6 +617,16 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		dto.Error = "the updater is not available"
 		return dto
 	}
+	switch u.State() {
+	case updater.StateReady:
+		// A staged update survives a webview reload; do not replace the
+		// "restart to finish" state with a fresh "available" result.
+		return s.UpdateStatus()
+	case updater.StateDownloading, updater.StateVerifying, updater.StateInstalling:
+		dto.State = string(u.State())
+		dto.Error = "an update is already being installed"
+		return dto
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	release, err := u.Check(ctx)
@@ -618,9 +635,9 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		dto.State = string(u.State())
 		dto.Error = err.Error()
 	case release == nil:
-		dto.State = "up-to-date"
+		dto.State = string(updater.StateUpToDate)
 	default:
-		dto.State = "available"
+		dto.State = string(updater.StateAvailable)
 		dto.Available = true
 		dto.Version = release.Version
 		dto.Notes = release.Notes
@@ -637,12 +654,31 @@ func (s *WispService) InstallUpdate() ActionResultDTO {
 	if u == nil {
 		return ActionResultDTO{Error: "the updater is not available"}
 	}
+	if u.State() == updater.StateReady {
+		return ActionResultDTO{Error: "an update is already staged; restart Wisp to finish installing it"}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := u.DownloadAndInstall(ctx); err != nil {
 		return ActionResultDTO{Error: err.Error()}
 	}
+	s.recordInstalledUpdate(u)
 	return ActionResultDTO{Success: true}
+}
+
+// recordInstalledUpdate keeps UpdateStatus in step with a staged release,
+// even if the window reloads before the user restarts.
+func (s *WispService) recordInstalledUpdate(u *updater.Updater) {
+	channel := s.updateChannel()
+	s.updateMu.Lock()
+	if s.lastUpdate == nil {
+		s.lastUpdate = &UpdateStatusDTO{CurrentVersion: appVersion}
+	}
+	s.lastUpdate.Channel = channel
+	s.lastUpdate.State = string(u.State())
+	s.lastUpdate.Available = false
+	s.lastUpdate.Error = ""
+	s.updateMu.Unlock()
 }
 
 // RestartForUpdate swaps in the staged update and restarts Wisp.

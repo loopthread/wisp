@@ -207,10 +207,15 @@ async function forget() {
 }
 
 async function toggleStartup(event: Event) {
-  const on = (event.target as HTMLInputElement).checked
+  const input = event.target as HTMLInputElement
+  const on = input.checked
+  // Track the DOM state so a failed save can visibly snap back.
+  startupOn.value = on
   await act(() => WispService.SetStartupEnabled(on))
   try {
-    startupOn.value = await WispService.StartupEnabled()
+    const actual = await WispService.StartupEnabled()
+    startupOn.value = actual
+    input.checked = actual
   } catch (reason) {
     error.value = errorMessage(reason, 'Could not read the start-on-login setting.')
   }
@@ -218,30 +223,37 @@ async function toggleStartup(event: Event) {
 
 function applyUpdateStatus(status: UpdateStatusDTO) {
   updateChannel.value = status.Channel === 'unstable' ? 'unstable' : 'stable'
-  updateAvailable.value = status.Available ? status.Version : ''
   updateReady.value = status.State === 'ready'
+  updateAvailable.value = updateReady.value ? '' : (status.Available ? status.Version : '')
   if (status.Error) updateMessage.value = status.Error
+  else if (updateReady.value) updateMessage.value = 'Update installed. Restart to finish.'
   else if (status.Available) updateMessage.value = `Version ${status.Version} is available.`
   else if (status.State === 'up-to-date') updateMessage.value = 'Wisp is up to date.'
-  else if (status.State === 'ready') updateMessage.value = 'Update installed. Restart to finish.'
   else updateMessage.value = ''
 }
 
 async function changeUpdateChannel(event: Event) {
-  const channel = (event.target as HTMLSelectElement).value
+  const select = event.target as HTMLSelectElement
+  const channel = select.value
+  const previous = updateChannel.value
+  updateChannel.value = channel
   updating.value = true
+  const fail = (message: string) => {
+    updateChannel.value = previous
+    select.value = previous
+    updateMessage.value = message
+  }
   try {
     const result = await WispService.SetUpdateChannel(channel)
     if (!result.Success) {
-      updateMessage.value = result.Error || 'Could not change the update channel.'
+      fail(result.Error || 'Could not change the update channel.')
       return
     }
-    updateChannel.value = channel
     updateAvailable.value = ''
     updateReady.value = false
     updateMessage.value = ''
   } catch (reason) {
-    updateMessage.value = errorMessage(reason, 'Could not change the update channel.')
+    fail(errorMessage(reason, 'Could not change the update channel.'))
   } finally {
     updating.value = false
   }

@@ -145,6 +145,35 @@ func TestPairReportsBootstrapFailure(t *testing.T) {
 	}
 }
 
+func TestBuildUpdateStatusPrefersLiveState(t *testing.T) {
+	last := &UpdateStatusDTO{
+		State:     "available",
+		Available: true,
+		Version:   "0.2.0",
+		Notes:     "notes",
+	}
+	available := buildUpdateStatus("0.1.0", "stable", "available", last)
+	if !available.Available || available.Version != "0.2.0" {
+		t.Fatalf("available status: %+v", available)
+	}
+
+	ready := buildUpdateStatus("0.1.0", "stable", "ready", last)
+	if ready.Available {
+		t.Fatalf("staged update must not be offered again: %+v", ready)
+	}
+	if ready.State != "ready" || ready.Version != "0.2.0" {
+		t.Fatalf("ready status lost staged version: %+v", ready)
+	}
+
+	failed := buildUpdateStatus("0.1.0", "stable", "error", &UpdateStatusDTO{
+		Available: true,
+		Error:     "boom",
+	})
+	if failed.Available || failed.Error != "boom" {
+		t.Fatalf("error status: %+v", failed)
+	}
+}
+
 func TestUpdateChannelPersists(t *testing.T) {
 	isolateServiceConfig(t)
 	service := NewWispService()
