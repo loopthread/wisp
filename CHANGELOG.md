@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/loopthread/wisp/compare/v0.1.0...v0.1.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* harden updater, sync, and login startup ([#30](https://github.com/loopthread/wisp/issues/30)) ([77953b4](https://github.com/loopthread/wisp/commit/77953b47cfec2a0618010b4782698dc66ff39d2f))
+
 ## 0.1.0 (2026-12-11)
 
 
