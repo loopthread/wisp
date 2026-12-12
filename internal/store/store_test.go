@@ -102,6 +102,21 @@ func TestSaveKeyHandlesNullFallbackFile(t *testing.T) {
 	}
 }
 
+func TestDeleteKeySucceedsWhenKeychainUnavailable(t *testing.T) {
+	isolateConfigDir(t)
+	keyring.MockInitWithError(errors.New("no keychain"))
+	t.Cleanup(keyring.MockInit)
+	if err := SaveKey("bridge-1", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteKey("bridge-1"); err != nil {
+		t.Fatalf("deleting a fallback-only key should succeed: %v", err)
+	}
+	if _, err := LoadKey("bridge-1"); err == nil {
+		t.Fatal("key still exists after DeleteKey")
+	}
+}
+
 func TestMalformedFallbackFileReturnsError(t *testing.T) {
 	dir := isolateConfigDir(t)
 	keyring.MockInitWithError(errors.New("no keychain"))
