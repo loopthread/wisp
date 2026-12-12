@@ -642,6 +642,10 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		// A staged update survives a webview reload; do not replace the
 		// "restart to finish" state with a fresh "available" result.
 		return s.UpdateStatus()
+	case updater.StateChecking:
+		dto.State = string(u.State())
+		dto.Error = "an update check is already running"
+		return dto
 	case updater.StateDownloading, updater.StateVerifying, updater.StateInstalling:
 		dto.State = string(u.State())
 		dto.Error = "an update is already being installed"
