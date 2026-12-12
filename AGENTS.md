@@ -56,24 +56,9 @@ pins that first release to `0.1.0` instead of release-please’s default
 
 ### Documented exceptions to the contract
 
-1. **No updater yet.** Wisp has no self-updater yet, so contract §5 has
-   nothing to apply to today. When an
-   updater is added (Wails v3 updater is the candidate), it must read
-   `manifest.json`, select assets by exact contract name, verify
-   sha256/size, and compare SemVer — in the same change as its workflow.
-2. **No Docker, no mobile.** Desktop only: Linux, Windows, and macOS
+1. **No Docker, no mobile.** Desktop only: Linux, Windows, and macOS
    (`§2` Docker and `§7` mobile version codes are N/A; the Android/iOS
    Wails scaffolding has been removed).
-3. **Windows/macOS CI unproven.** Release builds run on native GitHub
-   runners via `.github/actions/build-wisp`; until the first successful
-   runs, treat those two matrix legs as best-effort and fix failures
-   forward by branch + PR. Never fork `publish.yml` into this repo.
-4. **Bootstrap.** This repo was created before its first release; the
-   initial commit lands directly on `main` to seed GitHub Flow. After
-   that, `main` is protected: branch + PR only, per global rules.
-5. **Repo settings pending** (apply when the GitHub repo exists):
-   `RELEASE_TOKEN` secret (PAT/GitHub App token) for release-please,
-   and branch protection requiring the `pr-title` check on `main`.
 
 ## Working in this repo
 
@@ -96,7 +81,8 @@ Layout: `main.go` (app/window/tray bootstrap, single-instance),
 `traymenu.go` (tray menu builder), `wispservice.go` (frontend bindings),
 `singleinstance.go`; `internal/hue` (CLIP v2 client, discovery, pairing,
 events, colour math, presets), `internal/store` (config + keychain),
-`internal/autostart` (login items), `internal/tray` (orb icon renderer).
+`internal/autostart` (login items), `internal/update` (manifest-based
+self-updater), `internal/tray` (orb icon renderer).
 
 ## Verify before claiming done
 
