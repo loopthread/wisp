@@ -48,11 +48,8 @@ Non-negotiables (short form; contract wins):
 | `.release-please-manifest.json` | `"."` |
 
 Configured by `release-please-config.json` (annotation and JSONPath
-extra-files, plus `initial-version: 0.1.0`). Shipped manifests baseline
-at `0.1.0`. The release-please manifest records the last released
-version and is `0.0.0` before the first release; `initial-version`
-pins that first release to `0.1.0` instead of release-please’s default
-`1.0.0`.
+extra-files). `.release-please-manifest.json` records the last released
+version and is maintained by release-please; never hand-edit it.
 
 ### Documented exceptions to the contract
 
