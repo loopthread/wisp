@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -52,6 +53,19 @@ func (p *ManifestProvider) client() *http.Client {
 		return p.Client
 	}
 	return &http.Client{Timeout: 30 * time.Second}
+}
+
+// downloadClient clones the configured client without its overall timeout:
+// http.Client.Timeout also bounds reading the response body, which would
+// abort any download that takes longer than the API timeout. The download is
+// already bounded by the context supplied to Download.
+func (p *ManifestProvider) downloadClient() *http.Client {
+	if p.Client == nil {
+		return &http.Client{}
+	}
+	clone := *p.Client
+	clone.Timeout = 0
+	return &clone
 }
 
 func (p *ManifestProvider) channel() string {
@@ -124,8 +138,11 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 	if !ok {
 		return nil, fmt.Errorf("release %q has no asset %s", rel.TagName, name)
 	}
+	if asset.Size <= 0 {
+		return nil, fmt.Errorf("asset %s has an invalid size", name)
+	}
 	digest, err := hex.DecodeString(asset.SHA256)
-	if err != nil || len(digest) == 0 {
+	if err != nil || len(digest) != sha256.Size {
 		return nil, fmt.Errorf("asset %s has an invalid sha256", name)
 	}
 
@@ -160,7 +177,7 @@ func (p *ManifestProvider) Download(ctx context.Context, rel *updater.Release, d
 	if err != nil {
 		return err
 	}
-	resp, err := p.client().Do(req)
+	resp, err := p.downloadClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -173,8 +190,20 @@ func (p *ManifestProvider) Download(ctx context.Context, rel *updater.Release, d
 	if total <= 0 {
 		total = resp.ContentLength
 	}
-	_, err = io.Copy(&progressWriter{dst: dst, total: total, onProgress: onProgress}, resp.Body)
-	return err
+	var body io.Reader = resp.Body
+	if total > 0 {
+		// Read at most one byte past the expected size so an oversized
+		// response fails the size check instead of filling the disk.
+		body = io.LimitReader(resp.Body, total+1)
+	}
+	written, err := io.Copy(&progressWriter{dst: dst, total: total, onProgress: onProgress}, body)
+	if err != nil {
+		return err
+	}
+	if total > 0 && written != total {
+		return fmt.Errorf("download %s: got %d bytes, want %d", rel.Artifact.Filename, written, total)
+	}
+	return nil
 }
 
 type progressWriter struct {
