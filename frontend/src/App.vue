@@ -342,7 +342,10 @@ function swatchSelected(hex: string) {
 onMounted(() => {
   void initialise()
   pollTimer = window.setInterval(() => {
-    if (state.value?.Paired) void load(true)
+    // Do not race a command that is already in flight: its own reload runs
+    // after the Bridge confirms the change, and an older poll response could
+    // briefly put the previous state back on screen.
+    if (state.value?.Paired && pending.value === 0 && !forgetting.value) void load(true)
   }, 5000)
 })
 
