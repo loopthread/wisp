@@ -700,10 +700,26 @@ func (s *WispService) InstallUpdate() ActionResultDTO {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := u.DownloadAndInstall(ctx); err != nil {
+		s.recordUpdateError(u, err)
 		return ActionResultDTO{Error: err.Error()}
 	}
 	s.recordInstalledUpdate(u)
 	return ActionResultDTO{Success: true}
+}
+
+// recordUpdateError keeps the failure visible if the window reloads after a
+// failed download or verification.
+func (s *WispService) recordUpdateError(u *updater.Updater, updateErr error) {
+	channel := s.updateChannel()
+	s.updateMu.Lock()
+	if s.lastUpdate == nil {
+		s.lastUpdate = &UpdateStatusDTO{CurrentVersion: appVersion}
+	}
+	s.lastUpdate.Channel = channel
+	s.lastUpdate.State = string(u.State())
+	s.lastUpdate.Available = false
+	s.lastUpdate.Error = updateErr.Error()
+	s.updateMu.Unlock()
 }
 
 // recordInstalledUpdate keeps UpdateStatus in step with a staged release,
