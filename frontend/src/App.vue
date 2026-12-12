@@ -460,7 +460,7 @@ onBeforeUnmount(() => {
           <div class="update">
             <label class="check">
               <span>Update channel</span>
-              <select :value="updateChannel" :disabled="updating" @change="changeUpdateChannel">
+              <select :value="updateChannel" :disabled="updating || updateReady" @change="changeUpdateChannel">
                 <option value="stable">Stable</option>
                 <option value="unstable">Unstable</option>
               </select>

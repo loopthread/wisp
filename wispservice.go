@@ -579,6 +579,11 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 		return ActionResultDTO{Error: "unknown update channel"}
 	}
 	previous := s.updateChannel()
+	if previous != channel {
+		if u := s.getUpdater(); u != nil && u.State() == updater.StateReady {
+			return ActionResultDTO{Error: "restart Wisp to finish the staged update before changing channels"}
+		}
+	}
 	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.UpdateChannel = channel
 		return nil
