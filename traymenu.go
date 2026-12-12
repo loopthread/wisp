@@ -139,7 +139,10 @@ func buildTrayMenu(app *application.App, hub *Hub, actions trayActions) *applica
 
 			if dim {
 				briMenu := sub.AddSubmenu("Brightness")
-				cur := nearestIndexPresetBrightness(st.Brightness)
+				cur := -1
+				if st.HasBrightness {
+					cur = nearestIndexPresetBrightness(st.Brightness)
+				}
 				for i, p := range hue.BrightnessPresets {
 					pct := p
 					item := briMenu.AddRadio(fmt.Sprintf("%.0f%%", p), i == cur).SetEnabled(connected)
