@@ -1,4 +1,4 @@
-<p>
+<p align="center">
   <img src="icons/icon.svg" alt="Wisp icon" width="88" height="88" />
 </p>
 
