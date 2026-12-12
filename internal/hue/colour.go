@@ -196,9 +196,11 @@ func AverageLights(lights []Light) (col color.RGBA, brightness float64, anyOn bo
 		switch {
 		case l.Color != nil:
 			c = XYToRGB(l.Color.XY.X, l.Color.XY.Y, l.Color.GamutType)
-		case l.ColorTemperature != nil:
+		case l.ColorTemperature != nil && l.ColorTemperature.Mirek > 0:
 			c = KelvinApproxRGB(MirekToKelvin(l.ColorTemperature.Mirek))
 		default:
+			// A light that reports mirek 0 has no usable temperature yet;
+			// fall back to the neutral warm white rather than 0 K red.
 			c = color.RGBA{R: 255, G: 214, B: 170, A: 255}
 		}
 		bri := 1.0
