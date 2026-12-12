@@ -12,7 +12,7 @@ on:
       - "!v*-unstable.*"
 
 permissions:
-  contents: write
+  contents: read
 
 # A tagged release is never cancelled, including by a later tag.
 concurrency:
