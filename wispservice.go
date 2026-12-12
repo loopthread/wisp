@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -64,12 +65,13 @@ type RoomDTO struct {
 }
 
 type StateDTO struct {
-	Paired    bool
-	Connected bool
-	Bridge    *BridgeDTO
-	Rooms     []RoomDTO
-	Lights    []LightDTO
-	Error     string
+	Paired        bool
+	WaitingForKey bool
+	Connected     bool
+	Bridge        *BridgeDTO
+	Rooms         []RoomDTO
+	Lights        []LightDTO
+	Error         string
 }
 
 type DiscoveredDTO struct {
@@ -146,12 +148,14 @@ type WispService struct {
 	hubState    *Hub
 	bridgeHost  string
 	bridgeID    string
+	pendingErr  string
 	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
 
-	updateMu   sync.Mutex
-	updater    *updater.Updater
-	lastUpdate *UpdateStatusDTO
+	updateMu    sync.Mutex
+	updater     *updater.Updater
+	lastUpdate  *UpdateStatusDTO
+	updateForce atomic.Bool
 }
 
 func NewWispService() *WispService { return &WispService{} }
@@ -160,6 +164,9 @@ func NewWispService() *WispService { return &WispService{} }
 func (s *WispService) setHub(h *Hub) {
 	s.mu.Lock()
 	s.hubState = h
+	if h != nil {
+		s.pendingErr = ""
+	}
 	s.mu.Unlock()
 }
 
@@ -173,6 +180,9 @@ func (s *WispService) setBridgeIdentity(host, bridgeID string) {
 	s.mu.Lock()
 	s.bridgeHost = host
 	s.bridgeID = bridgeID
+	if host == "" && bridgeID == "" {
+		s.pendingErr = ""
+	}
 	s.mu.Unlock()
 }
 
@@ -182,9 +192,23 @@ func (s *WispService) bridgeIdentity() (string, string) {
 	return s.bridgeHost, s.bridgeID
 }
 
-// bridgeTarget resolves host, key and certificate pin from env overrides
-// (dev) or stored config.
-func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool) {
+func (s *WispService) setPendingBridgeError(message string) {
+	s.mu.Lock()
+	s.pendingErr = message
+	s.mu.Unlock()
+}
+
+func (s *WispService) pendingBridgeError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pendingErr
+}
+
+// bridgeTarget resolves the stored Bridge identity and certificate pin.
+// A non-nil keyErr with host and fingerprint set means the Bridge is paired
+// but its key cannot be read yet (typically the login keychain is still
+// starting); the caller can retry instead of treating it as unpaired.
+func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool, keyErr error) {
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		log.Printf("wisp: load config: %v", err)
@@ -199,24 +223,24 @@ func bridgeTarget() (host, bridgeID, key, fingerprint string, configured bool) {
 		fingerprint = envFingerprint
 	}
 	if envKey := os.Getenv("WISP_HUE_KEY"); envKey != "" {
-		return host, bridgeID, envKey, fingerprint, host != "" && fingerprint != ""
+		return host, bridgeID, envKey, fingerprint, host != "" && fingerprint != "", nil
 	}
 	if host == "" {
-		return "", "", "", "", false
+		return "", "", "", "", false, nil
 	}
 	if bridgeID == "" {
 		bridgeID = host
 	}
 	if fingerprint == "" {
 		log.Printf("wisp: bridge has no saved certificate pin; open Wisp to pair again")
-		return host, bridgeID, "", "", false
+		return host, bridgeID, "", "", false, nil
 	}
 	key, err = store.LoadKey(bridgeID)
 	if err != nil {
 		log.Printf("wisp: %v", err)
-		return host, bridgeID, "", fingerprint, false
+		return host, bridgeID, "", fingerprint, false, err
 	}
-	return host, bridgeID, key, fingerprint, true
+	return host, bridgeID, key, fingerprint, true, nil
 }
 
 func colorHex(color *hue.Color) string {
@@ -230,11 +254,29 @@ func colorHex(color *hue.Color) string {
 // GetState returns a coherent snapshot without performing network or keychain I/O.
 func (s *WispService) GetState() StateDTO {
 	h := s.hub()
+	host, bridgeID := s.bridgeIdentity()
 	if h == nil {
-		return StateDTO{Paired: false, Rooms: []RoomDTO{}, Lights: []LightDTO{}}
+		if host == "" && bridgeID == "" {
+			return StateDTO{Paired: false, Rooms: []RoomDTO{}, Lights: []LightDTO{}}
+		}
+		// A stored Bridge whose key is not readable yet is still paired:
+		// the window waits for the keychain instead of offering setup again.
+		return StateDTO{
+			Paired:        true,
+			WaitingForKey: true,
+			Connected:     false,
+			Bridge: &BridgeDTO{
+				ProductName: "Hue Bridge",
+				Name:        "Hue Bridge",
+				Host:        host,
+				BridgeID:    bridgeID,
+			},
+			Rooms:  []RoomDTO{},
+			Lights: []LightDTO{},
+			Error:  s.pendingBridgeError(),
+		}
 	}
 	snapshot := h.Snapshot()
-	host, bridgeID := s.bridgeIdentity()
 	state := StateDTO{
 		Paired:    true,
 		Connected: snapshot.Connected,
@@ -292,8 +334,19 @@ func (s *WispService) GetState() StateDTO {
 	rooms := append([]hue.Room(nil), snapshot.Rooms...)
 	sort.Slice(rooms, func(i, j int) bool { return rooms[i].Metadata.Name < rooms[j].Metadata.Name })
 	defaultRoomID := snapshot.DefaultRoomID
-	if defaultRoomID == "" && len(rooms) > 0 {
-		defaultRoomID = rooms[0].ID
+	if len(rooms) > 0 {
+		found := false
+		for _, room := range rooms {
+			if room.ID == defaultRoomID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Match Hub.DefaultRoom: when the saved room is gone (or was
+			// never set), the first room alphabetically is the default.
+			defaultRoomID = rooms[0].ID
+		}
 	}
 	for _, room := range rooms {
 		roomLights := snapshotRoomLights(snapshot, room)
@@ -374,6 +427,8 @@ func (s *WispService) Pair(host, bridgeID string) ActionResultDTO {
 	s.setBridgeIdentity(host, account)
 	if s.OnPaired != nil {
 		if err := s.OnPaired(host, account, fingerprint); err != nil {
+			s.setBridgeIdentity(host, account)
+			s.setPendingBridgeError(err.Error())
 			return ActionResultDTO{Error: "paired, but live control could not start: " + err.Error()}
 		}
 	}
@@ -390,6 +445,11 @@ func (s *WispService) Forget() ActionResultDTO {
 		return ActionResultDTO{Error: "could not read the saved Bridge configuration: " + err.Error()}
 	}
 	bridgeID := cfg.BridgeID
+	if bridgeID == "" {
+		// Older configs stored the key under the host because pairing did
+		// not always have a Bridge ID.
+		bridgeID = cfg.BridgeHost
+	}
 	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.BridgeHost = ""
 		cfg.BridgeID = ""
@@ -571,33 +631,58 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 	if channel != "stable" && channel != "unstable" {
 		return ActionResultDTO{Error: "unknown update channel"}
 	}
+	previous := s.updateChannel()
+	if previous != channel {
+		if u := s.getUpdater(); u != nil && u.State() == updater.StateReady {
+			return ActionResultDTO{Error: "restart Wisp to finish the staged update before changing channels"}
+		}
+	}
 	if err := store.UpdateConfig(func(cfg *store.Config) error {
 		cfg.UpdateChannel = channel
 		return nil
 	}); err != nil {
 		return ActionResultDTO{Error: err.Error()}
 	}
+	if previous == channel {
+		return ActionResultDTO{Success: true}
+	}
+	// An explicit switch must offer the target channel's newest build even
+	// when SemVer calls it a downgrade.
+	s.updateForce.Store(true)
 	s.updateMu.Lock()
 	s.lastUpdate = nil
 	s.updateMu.Unlock()
 	return ActionResultDTO{Success: true}
 }
 
+// forceNextUpdateCheck reports a channel switch that has not been checked yet.
+// It runs on the updater goroutine; the flag itself is atomic.
+func (s *WispService) forceNextUpdateCheck() bool { return s.updateForce.Load() }
+
+func (s *WispService) consumeUpdateForce() { s.updateForce.Store(false) }
+
 // UpdateStatus reports the updater state and the last check result.
 func (s *WispService) UpdateStatus() UpdateStatusDTO {
-	dto := UpdateStatusDTO{CurrentVersion: appVersion, Channel: s.updateChannel(), State: "unconfigured"}
+	channel := s.updateChannel()
+	state := "unconfigured"
 	if u := s.getUpdater(); u != nil {
-		dto.State = string(u.State())
+		state = string(u.State())
 	}
 	s.updateMu.Lock()
-	if last := s.lastUpdate; last != nil {
-		dto.Available, dto.Version = last.Available, last.Version
-		dto.Notes, dto.Error = last.Notes, last.Error
-		if last.State != "" {
-			dto.State = last.State
-		}
-	}
+	dto := buildUpdateStatus(appVersion, channel, state, s.lastUpdate)
 	s.updateMu.Unlock()
+	return dto
+}
+
+// buildUpdateStatus merges the live updater phase with the last check result.
+// The live phase wins: a release that was "available" is no longer offerable
+// once the updater has staged it and is waiting for a restart.
+func buildUpdateStatus(currentVersion, channel, state string, last *UpdateStatusDTO) UpdateStatusDTO {
+	dto := UpdateStatusDTO{CurrentVersion: currentVersion, Channel: channel, State: state}
+	if last != nil {
+		dto.Version, dto.Notes, dto.Error = last.Version, last.Notes, last.Error
+		dto.Available = state == string(updater.StateAvailable) && last.Available
+	}
 	return dto
 }
 
@@ -610,6 +695,20 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		dto.Error = "the updater is not available"
 		return dto
 	}
+	switch u.State() {
+	case updater.StateReady:
+		// A staged update survives a webview reload; do not replace the
+		// "restart to finish" state with a fresh "available" result.
+		return s.UpdateStatus()
+	case updater.StateChecking:
+		dto.State = string(u.State())
+		dto.Error = "an update check is already running"
+		return dto
+	case updater.StateDownloading, updater.StateVerifying, updater.StateInstalling:
+		dto.State = string(u.State())
+		dto.Error = "an update is already being installed"
+		return dto
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	release, err := u.Check(ctx)
@@ -618,9 +717,9 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		dto.State = string(u.State())
 		dto.Error = err.Error()
 	case release == nil:
-		dto.State = "up-to-date"
+		dto.State = string(updater.StateUpToDate)
 	default:
-		dto.State = "available"
+		dto.State = string(updater.StateAvailable)
 		dto.Available = true
 		dto.Version = release.Version
 		dto.Notes = release.Notes
@@ -637,12 +736,47 @@ func (s *WispService) InstallUpdate() ActionResultDTO {
 	if u == nil {
 		return ActionResultDTO{Error: "the updater is not available"}
 	}
+	if u.State() == updater.StateReady {
+		return ActionResultDTO{Error: "an update is already staged; restart Wisp to finish installing it"}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := u.DownloadAndInstall(ctx); err != nil {
+		s.recordUpdateError(u, err)
 		return ActionResultDTO{Error: err.Error()}
 	}
+	s.recordInstalledUpdate(u)
 	return ActionResultDTO{Success: true}
+}
+
+// recordUpdateError keeps the failure visible if the window reloads after a
+// failed download or verification.
+func (s *WispService) recordUpdateError(u *updater.Updater, updateErr error) {
+	channel := s.updateChannel()
+	s.updateMu.Lock()
+	if s.lastUpdate == nil {
+		s.lastUpdate = &UpdateStatusDTO{CurrentVersion: appVersion}
+	}
+	s.lastUpdate.Channel = channel
+	s.lastUpdate.State = string(u.State())
+	s.lastUpdate.Available = false
+	s.lastUpdate.Error = updateErr.Error()
+	s.updateMu.Unlock()
+}
+
+// recordInstalledUpdate keeps UpdateStatus in step with a staged release,
+// even if the window reloads before the user restarts.
+func (s *WispService) recordInstalledUpdate(u *updater.Updater) {
+	channel := s.updateChannel()
+	s.updateMu.Lock()
+	if s.lastUpdate == nil {
+		s.lastUpdate = &UpdateStatusDTO{CurrentVersion: appVersion}
+	}
+	s.lastUpdate.Channel = channel
+	s.lastUpdate.State = string(u.State())
+	s.lastUpdate.Available = false
+	s.lastUpdate.Error = ""
+	s.updateMu.Unlock()
 }
 
 // RestartForUpdate swaps in the staged update and restarts Wisp.

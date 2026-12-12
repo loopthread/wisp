@@ -26,6 +26,11 @@ var (
 	errNilConfig   = errors.New("config must not be nil")
 	errEmptyBridge = errors.New("bridge ID must not be empty")
 	errEmptyKey    = errors.New("application key must not be empty")
+
+	// ErrKeyUnavailable means the key may exist but the OS keychain cannot
+	// be read right now, for example while it is still starting at login.
+	// Callers can retry instead of treating the Bridge as unpaired.
+	ErrKeyUnavailable = errors.New("application key is temporarily unavailable")
 )
 
 // Config holds non-secret preferences. The application key is never
@@ -200,25 +205,33 @@ func SaveKey(bridgeID, key string) error {
 }
 
 // LoadKey retrieves the application key, trying the OS keychain first,
-// then the fallback file.
+// then the fallback file. An unavailable keychain is reported as
+// ErrKeyUnavailable so startup can wait for the desktop session to finish
+// bringing the keychain up; a genuinely missing key is a plain error.
 func LoadKey(bridgeID string) (string, error) {
 	if bridgeID == "" {
 		return "", errEmptyBridge
 	}
-	if key, err := keyring.Get(keyringService, bridgeID); err == nil {
+	key, keyErr := keyring.Get(keyringService, bridgeID)
+	if keyErr == nil {
 		return key, nil
 	}
 	credentialMu.Lock()
-	m, _, err := loadCredentialFile()
+	m, _, fallbackErr := loadCredentialFile()
 	credentialMu.Unlock()
-	if err != nil {
-		return "", fmt.Errorf("no stored application key for bridge %s: %w", bridgeID, err)
+	if fallbackErr != nil {
+		if keyErr != nil && !errors.Is(keyErr, keyring.ErrNotFound) {
+			return "", fmt.Errorf("%w for bridge %s: %v", ErrKeyUnavailable, bridgeID, errors.Join(keyErr, fallbackErr))
+		}
+		return "", fmt.Errorf("load credentials fallback for bridge %s: %w", bridgeID, fallbackErr)
 	}
-	key, ok := m[bridgeID]
-	if !ok || key == "" {
-		return "", fmt.Errorf("no stored application key for bridge %s", bridgeID)
+	if key, ok := m[bridgeID]; ok && key != "" {
+		return key, nil
 	}
-	return key, nil
+	if keyErr != nil && !errors.Is(keyErr, keyring.ErrNotFound) {
+		return "", fmt.Errorf("%w for bridge %s: %v", ErrKeyUnavailable, bridgeID, keyErr)
+	}
+	return "", fmt.Errorf("no stored application key for bridge %s", bridgeID)
 }
 
 // DeleteKey removes the application key from both stores.
@@ -226,29 +239,49 @@ func DeleteKey(bridgeID string) error {
 	if bridgeID == "" {
 		return errEmptyBridge
 	}
-	var result error
-	if err := keyring.Delete(keyringService, bridgeID); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		result = errors.Join(result, fmt.Errorf("delete keychain entry: %w", err))
-	}
 
+	// Remove the fallback entry first. If the key was stored there, the
+	// keychain was unavailable when it was saved; a failing keychain delete
+	// then only means there is no keychain to clean up, not that the key
+	// survived in the usable store.
 	credentialMu.Lock()
-	defer credentialMu.Unlock()
-	m, p, err := loadCredentialFile()
-	if err != nil {
-		return errors.Join(result, fmt.Errorf("load credentials fallback: %w", err))
+	m, p, fallbackErr := loadCredentialFile()
+	hadFallback := false
+	if fallbackErr == nil {
+		_, hadFallback = m[bridgeID]
 	}
-	if _, ok := m[bridgeID]; !ok {
-		return result
+	if hadFallback {
+		delete(m, bridgeID)
+		data, err := json.Marshal(m)
+		if err == nil {
+			err = writeFileAtomic(p, data, 0o600)
+		}
+		if err != nil {
+			credentialMu.Unlock()
+			return errors.Join(err, deleteKeychainKey(bridgeID, false))
+		}
 	}
-	delete(m, bridgeID)
-	data, err := json.Marshal(m)
-	if err != nil {
-		return errors.Join(result, err)
+	credentialMu.Unlock()
+
+	keychainErr := deleteKeychainKey(bridgeID, hadFallback)
+	if fallbackErr != nil {
+		return errors.Join(fmt.Errorf("load credentials fallback: %w", fallbackErr), keychainErr)
 	}
-	if err := writeFileAtomic(p, data, 0o600); err != nil {
-		return errors.Join(result, err)
+	return keychainErr
+}
+
+// deleteKeychainKey removes one keychain entry. hadFallback means the key was
+// also removed from the 0600 fallback file, so a keychain that is unavailable
+// (or otherwise refuses the delete) has nothing left to expose to Wisp.
+func deleteKeychainKey(bridgeID string, hadFallback bool) error {
+	if err := keyring.Delete(keyringService, bridgeID); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		if hadFallback {
+			log.Printf("store: removed fallback key for %s; OS keychain delete failed: %v", bridgeID, err)
+			return nil
+		}
+		return fmt.Errorf("delete keychain entry: %w", err)
 	}
-	return result
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) (result error) {

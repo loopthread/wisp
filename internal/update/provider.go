@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,13 @@ type ManifestProvider struct {
 	Channel    func() string
 	BaseURL    string
 	Client     *http.Client
+
+	// ForceCheck reports an explicit channel switch that is waiting for its
+	// first successful check. While it is set, the target channel's newest
+	// release is offered even when SemVer treats it as a downgrade.
+	ForceCheck func() bool
+	// ConsumeForce clears the switch after Check has reached a decision.
+	ConsumeForce func()
 }
 
 // NewManifestProvider returns a provider for repo. channel is consulted on
@@ -54,6 +62,19 @@ func (p *ManifestProvider) client() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+// downloadClient clones the configured client without its overall timeout:
+// http.Client.Timeout also bounds reading the response body, which would
+// abort any download that takes longer than the API timeout. The download is
+// already bounded by the context supplied to Download.
+func (p *ManifestProvider) downloadClient() *http.Client {
+	if p.Client == nil {
+		return &http.Client{}
+	}
+	clone := *p.Client
+	clone.Timeout = 0
+	return &clone
+}
+
 func (p *ManifestProvider) channel() string {
 	if p.Channel != nil && p.Channel() == "unstable" {
 		return "unstable"
@@ -66,6 +87,12 @@ func (p *ManifestProvider) releaseURL() string {
 		return fmt.Sprintf("%s/repos/%s/releases/tags/unstable", p.baseURL(), p.Repository)
 	}
 	return fmt.Sprintf("%s/repos/%s/releases/latest", p.baseURL(), p.Repository)
+}
+
+func (p *ManifestProvider) consumeForce() {
+	if p.ConsumeForce != nil {
+		p.ConsumeForce()
+	}
 }
 
 // githubRelease is the subset of the GitHub releases API we use.
@@ -89,7 +116,9 @@ func (r *githubRelease) assetURL(name string) (string, bool) {
 }
 
 // Check reads the channel's manifest and returns the release for this
-// platform when it is newer than the running version.
+// platform when it is newer than the running version. An explicit channel
+// switch may offer the target channel's newest build even when SemVer treats
+// it as a downgrade.
 func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
 	var rel githubRelease
 	if err := p.getJSON(ctx, p.releaseURL(), &rel); err != nil {
@@ -107,8 +136,18 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 	if err != nil {
 		return nil, fmt.Errorf("release %q: %w", rel.TagName, err)
 	}
-	if !IsNewer(manifest.Version, req.CurrentVersion) {
-		return nil, nil
+	force := p.ForceCheck != nil && p.ForceCheck()
+	if current := strings.TrimSpace(req.CurrentVersion); current != "" {
+		switch CompareVersions(manifest.Version, current) {
+		case 0:
+			p.consumeForce()
+			return nil, nil
+		case -1:
+			if !force {
+				p.consumeForce()
+				return nil, nil
+			}
+		}
 	}
 
 	target, ok := Target(req.Platform, req.Arch)
@@ -124,10 +163,14 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 	if !ok {
 		return nil, fmt.Errorf("release %q has no asset %s", rel.TagName, name)
 	}
+	if asset.Size <= 0 {
+		return nil, fmt.Errorf("asset %s has an invalid size", name)
+	}
 	digest, err := hex.DecodeString(asset.SHA256)
-	if err != nil || len(digest) == 0 {
+	if err != nil || len(digest) != sha256.Size {
 		return nil, fmt.Errorf("asset %s has an invalid sha256", name)
 	}
+	p.consumeForce()
 
 	return &updater.Release{
 		Version:     strings.TrimPrefix(manifest.Version, "v"),
@@ -160,7 +203,7 @@ func (p *ManifestProvider) Download(ctx context.Context, rel *updater.Release, d
 	if err != nil {
 		return err
 	}
-	resp, err := p.client().Do(req)
+	resp, err := p.downloadClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -173,8 +216,20 @@ func (p *ManifestProvider) Download(ctx context.Context, rel *updater.Release, d
 	if total <= 0 {
 		total = resp.ContentLength
 	}
-	_, err = io.Copy(&progressWriter{dst: dst, total: total, onProgress: onProgress}, resp.Body)
-	return err
+	var body io.Reader = resp.Body
+	if total > 0 {
+		// Read at most one byte past the expected size so an oversized
+		// response fails the size check instead of filling the disk.
+		body = io.LimitReader(resp.Body, total+1)
+	}
+	written, err := io.Copy(&progressWriter{dst: dst, total: total, onProgress: onProgress}, body)
+	if err != nil {
+		return err
+	}
+	if total > 0 && written != total {
+		return fmt.Errorf("download %s: got %d bytes, want %d", rel.Artifact.Filename, written, total)
+	}
+	return nil
 }
 
 type progressWriter struct {

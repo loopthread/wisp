@@ -42,7 +42,9 @@ Wisp follows the Loopthread shared release contract (summarised in
   `v<base>-unstable.<YYYYMMDD>.<short-sha>` (never marked latest).
 
 Conventional Commits drive versioning — never hand-bump versions or
-push tags. No self-updater yet (documented exception in AGENTS.md).
+push tags. The self-updater reads each channel's `manifest.json`, selects
+the exact contract asset for the platform, and verifies its sha256 and size
+before installing.
 
 ## Release smoke checklist
 
@@ -60,6 +62,13 @@ push tags. No self-updater yet (documented exception in AGENTS.md).
 7. Confirm “Forget bridge” requires confirmation and returns Wisp to setup.
 8. Verify start-on-login, log-path display, keyboard focus, reduced motion, and
    the 480×420 minimum window size.
+
+## Login startup
+
+Wisp can start before the desktop keychain (KWallet, GNOME Keyring) is ready.
+In that case it keeps the saved pairing and waits for the key instead of asking
+you to pair again. The window and tray show the waiting state, and live control
+starts as soon as the key is readable.
 
 ## Bridge trust
 

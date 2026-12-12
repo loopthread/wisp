@@ -167,16 +167,16 @@ func (h *Hub) Refresh() error {
 		h.lastError = fetchErr.Error()
 	}
 	h.refreshing = false
-	changed := false
 	for _, batch := range h.pendingEvents {
-		changed = h.applyEventLocked(batch) || changed
+		h.applyEventLocked(batch)
 	}
 	h.pendingEvents = nil
 	h.mu.Unlock()
 
-	if changed || fetchErr == nil {
-		h.notify()
-	}
+	// Always notify: a failed refresh changes reachable/lastError even when
+	// no queued event changed the snapshot, and the window and tray must see
+	// the connection loss without waiting for another event.
+	h.notify()
 	return fetchErr
 }
 
@@ -373,6 +373,11 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 			if json.Unmarshal(raw, &cur) == nil {
 				h.lights[head.ID] = cur
 				changed = true
+				if !ok {
+					// A newly added light needs its metadata and
+					// capabilities fetched, not just the event fields.
+					needsRefresh = true
+				}
 			}
 		case "grouped_light":
 			cur, ok := h.grouped[head.ID]
@@ -384,6 +389,9 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 			if json.Unmarshal(raw, &cur) == nil {
 				h.grouped[head.ID] = cur
 				changed = true
+				if !ok {
+					needsRefresh = true
+				}
 			}
 		case "device":
 			cur, ok := h.devices[head.ID]
@@ -890,10 +898,21 @@ func (h *Hub) setRoom(ctx context.Context, roomID string, patch hue.Patch) error
 			return fmt.Errorf("room %s has no controllable lights", roomID)
 		}
 		var errs []error
+		sent := 0
 		for _, light := range lights {
-			if err := h.setLight(ctx, light.ID, filteredPatchForLight(light, patch)); err != nil {
+			filtered := filteredPatchForLight(light, patch)
+			if patchIsEmpty(filtered) {
+				// The light supports none of the requested fields; an empty
+				// PUT would only provoke a Bridge error.
+				continue
+			}
+			sent++
+			if err := h.setLight(ctx, light.ID, filtered); err != nil {
 				errs = append(errs, err)
 			}
+		}
+		if sent == 0 {
+			return fmt.Errorf("room %s has no lights that support this change", roomID)
 		}
 		h.mu.Lock()
 		h.applyMasterPatchLocked(roomID, patch)
@@ -1006,6 +1025,10 @@ func filteredPatchForLight(light hue.Light, patch hue.Patch) hue.Patch {
 		out.Color = patch.Color
 	}
 	return out
+}
+
+func patchIsEmpty(patch hue.Patch) bool {
+	return patch.On == nil && patch.Dimming == nil && patch.ColorTemp == nil && patch.Color == nil
 }
 
 func applyPatchToGrouped(group *hue.GroupedLight, patch hue.Patch) {

@@ -68,6 +68,19 @@ func TestAverageLights(t *testing.T) {
 	}
 }
 
+func TestAverageLightsZeroMirekUsesNeutralWhite(t *testing.T) {
+	c, _, anyOn := AverageLights([]Light{{
+		On:               OnOff{On: true},
+		ColorTemperature: &ColorTemperature{Mirek: 0},
+	}})
+	if !anyOn {
+		t.Fatal("expected the light to count as on")
+	}
+	if !(c.R > c.G && c.G > c.B && c.G > 0 && c.B > 0) {
+		t.Fatalf("0 mirek should not render as saturated red: %+v", c)
+	}
+}
+
 func TestKelvinApproxRGB2700IsWarm(t *testing.T) {
 	c := KelvinApproxRGB(2700)
 	if !(c.R > c.G && c.G > c.B) {

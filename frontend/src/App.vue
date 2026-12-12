@@ -70,6 +70,7 @@ const controlsDisabled = computed(() => !state.value?.Connected || pending.value
 const setupBusy = computed(() => discovering.value || pairing.value)
 const connectionLabel = computed(() => {
   if (state.value?.Connected) return 'Connected'
+  if (state.value?.WaitingForKey) return 'Waiting for keychain'
   return state.value?.Error ? 'Disconnected' : 'Reconnecting…'
 })
 
@@ -172,6 +173,7 @@ async function pair(bridge: DiscoveredDTO) {
     setupStatus.value = ''
     if (!result.Success) {
       error.value = result.Error || 'Pairing failed — try again.'
+      await load()
       return
     }
     bridges.value = []
@@ -197,7 +199,7 @@ async function forget() {
     bridges.value = []
     selectedId.value = ''
     confirmForget.value = false
-    state.value = { Paired: false, Connected: false, Bridge: null, Rooms: [], Lights: [], Error: '' }
+    state.value = { Paired: false, WaitingForKey: false, Connected: false, Bridge: null, Rooms: [], Lights: [], Error: '' }
     await load()
   } catch (reason) {
     error.value = errorMessage(reason, 'Could not forget the Bridge.')
@@ -207,10 +209,15 @@ async function forget() {
 }
 
 async function toggleStartup(event: Event) {
-  const on = (event.target as HTMLInputElement).checked
+  const input = event.target as HTMLInputElement
+  const on = input.checked
+  // Track the DOM state so a failed save can visibly snap back.
+  startupOn.value = on
   await act(() => WispService.SetStartupEnabled(on))
   try {
-    startupOn.value = await WispService.StartupEnabled()
+    const actual = await WispService.StartupEnabled()
+    startupOn.value = actual
+    input.checked = actual
   } catch (reason) {
     error.value = errorMessage(reason, 'Could not read the start-on-login setting.')
   }
@@ -218,30 +225,37 @@ async function toggleStartup(event: Event) {
 
 function applyUpdateStatus(status: UpdateStatusDTO) {
   updateChannel.value = status.Channel === 'unstable' ? 'unstable' : 'stable'
-  updateAvailable.value = status.Available ? status.Version : ''
   updateReady.value = status.State === 'ready'
+  updateAvailable.value = updateReady.value ? '' : (status.Available ? status.Version : '')
   if (status.Error) updateMessage.value = status.Error
+  else if (updateReady.value) updateMessage.value = 'Update installed. Restart to finish.'
   else if (status.Available) updateMessage.value = `Version ${status.Version} is available.`
   else if (status.State === 'up-to-date') updateMessage.value = 'Wisp is up to date.'
-  else if (status.State === 'ready') updateMessage.value = 'Update installed. Restart to finish.'
   else updateMessage.value = ''
 }
 
 async function changeUpdateChannel(event: Event) {
-  const channel = (event.target as HTMLSelectElement).value
+  const select = event.target as HTMLSelectElement
+  const channel = select.value
+  const previous = updateChannel.value
+  updateChannel.value = channel
   updating.value = true
+  const fail = (message: string) => {
+    updateChannel.value = previous
+    select.value = previous
+    updateMessage.value = message
+  }
   try {
     const result = await WispService.SetUpdateChannel(channel)
     if (!result.Success) {
-      updateMessage.value = result.Error || 'Could not change the update channel.'
+      fail(result.Error || 'Could not change the update channel.')
       return
     }
-    updateChannel.value = channel
     updateAvailable.value = ''
     updateReady.value = false
     updateMessage.value = ''
   } catch (reason) {
-    updateMessage.value = errorMessage(reason, 'Could not change the update channel.')
+    fail(errorMessage(reason, 'Could not change the update channel.'))
   } finally {
     updating.value = false
   }
@@ -330,7 +344,10 @@ function swatchSelected(hex: string) {
 onMounted(() => {
   void initialise()
   pollTimer = window.setInterval(() => {
-    if (state.value?.Paired) void load(true)
+    // Do not race a command that is already in flight: its own reload runs
+    // after the Bridge confirms the change, and an older poll response could
+    // briefly put the previous state back on screen.
+    if (state.value?.Paired && pending.value === 0 && !forgetting.value) void load(true)
   }, 5000)
 })
 
@@ -416,18 +433,19 @@ onBeforeUnmount(() => {
             <span v-if="room.IsDefault" class="chip">default</span>
           </button>
         </nav>
+        <p v-else-if="state.WaitingForKey" class="dim small">Waiting for the saved Bridge key…</p>
         <p v-else class="dim small">No rooms found on this Bridge.</p>
 
         <div class="rail-actions">
           <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(true))">All on</button>
           <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(false))">All off</button>
-          <button class="ghost danger" :disabled="forgetting" @click="confirmForget = true">Forget bridge</button>
+          <button class="ghost danger" :disabled="forgetting || pending > 0" @click="confirmForget = true">Forget bridge</button>
         </div>
 
         <div v-if="confirmForget" class="confirm" role="alertdialog" aria-labelledby="forget-title">
           <p id="forget-title">Forget this Bridge? Its pairing and room preferences will be removed.</p>
           <div class="row-btns">
-            <button class="danger-solid" :disabled="forgetting" @click="forget">
+            <button class="danger-solid" :disabled="forgetting || pending > 0" @click="forget">
               {{ forgetting ? 'Forgetting…' : 'Forget bridge' }}
             </button>
             <button class="ghost" :disabled="forgetting" @click="confirmForget = false">Cancel</button>
@@ -445,7 +463,7 @@ onBeforeUnmount(() => {
           <div class="update">
             <label class="check">
               <span>Update channel</span>
-              <select :value="updateChannel" :disabled="updating" @change="changeUpdateChannel">
+              <select :value="updateChannel" :disabled="updating || updateReady" @change="changeUpdateChannel">
                 <option value="stable">Stable</option>
                 <option value="unstable">Unstable</option>
               </select>
@@ -550,6 +568,10 @@ onBeforeUnmount(() => {
           <p v-else class="dim empty-room">No lights in this room.</p>
         </template>
 
+        <section v-else-if="state.WaitingForKey" class="empty-state">
+          <h2>Waiting for the Bridge key</h2>
+          <p class="dim">{{ state.Error || 'Wisp will connect when the desktop keychain is ready.' }}</p>
+        </section>
         <section v-else class="empty-state">
           <h2>No rooms found</h2>
           <p class="dim">Wisp can still control any lights that aren’t assigned to a room.</p>
