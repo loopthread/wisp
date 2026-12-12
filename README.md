@@ -63,6 +63,13 @@ before installing.
 8. Verify start-on-login, log-path display, keyboard focus, reduced motion, and
    the 480×420 minimum window size.
 
+## Login startup
+
+Wisp can start before the desktop keychain (KWallet, GNOME Keyring) is ready.
+In that case it keeps the saved pairing and waits for the key instead of asking
+you to pair again. The window and tray show the waiting state, and live control
+starts as soon as the key is readable.
+
 ## Bridge trust
 
 Hue Bridges use self-signed HTTPS certificates. Wisp captures the Bridge

@@ -90,4 +90,6 @@ self-updater), `internal/tray` (orb icon renderer).
 - [ ] `manifest.json` attached by the shared publisher; assets named
       `wisp-<version>-<target>.tar.gz` with sha256 + size in the manifest.
 - [ ] KDE/Linux manual smoke: window controls, tray menu (right-click),
-      hide-on-close, quit from tray, disconnect/reconnect flicker.
+      hide-on-close, quit from tray, disconnect/reconnect flicker, and
+      start-on-login before the keychain is unlocked (the saved pairing is
+      kept while Wisp waits for the key).
