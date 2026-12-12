@@ -436,13 +436,13 @@ onBeforeUnmount(() => {
         <div class="rail-actions">
           <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(true))">All on</button>
           <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(false))">All off</button>
-          <button class="ghost danger" :disabled="forgetting" @click="confirmForget = true">Forget bridge</button>
+          <button class="ghost danger" :disabled="forgetting || pending > 0" @click="confirmForget = true">Forget bridge</button>
         </div>
 
         <div v-if="confirmForget" class="confirm" role="alertdialog" aria-labelledby="forget-title">
           <p id="forget-title">Forget this Bridge? Its pairing and room preferences will be removed.</p>
           <div class="row-btns">
-            <button class="danger-solid" :disabled="forgetting" @click="forget">
+            <button class="danger-solid" :disabled="forgetting || pending > 0" @click="forget">
               {{ forgetting ? 'Forgetting…' : 'Forget bridge' }}
             </button>
             <button class="ghost" :disabled="forgetting" @click="confirmForget = false">Cancel</button>
