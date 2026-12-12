@@ -210,11 +210,15 @@ func TestSetUpdateChannelForcesOneCheck(t *testing.T) {
 		t.Fatal("changing channels should force the next check")
 	}
 	service.consumeUpdateForce()
+	service.lastUpdate = &UpdateStatusDTO{State: "available", Available: true}
 	if result := service.SetUpdateChannel("unstable"); !result.Success {
 		t.Fatalf("set channel: %+v", result)
 	}
 	if service.forceNextUpdateCheck() {
 		t.Fatal("reselecting the same channel must not force another check")
+	}
+	if service.lastUpdate == nil {
+		t.Fatal("reselecting the same channel must not discard the last check result")
 	}
 }
 

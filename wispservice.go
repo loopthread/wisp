@@ -585,11 +585,12 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 	}); err != nil {
 		return ActionResultDTO{Error: err.Error()}
 	}
-	if previous != channel {
-		// An explicit switch must offer the target channel's newest build
-		// even when SemVer calls it a downgrade.
-		s.updateForce.Store(true)
+	if previous == channel {
+		return ActionResultDTO{Success: true}
 	}
+	// An explicit switch must offer the target channel's newest build even
+	// when SemVer calls it a downgrade.
+	s.updateForce.Store(true)
 	s.updateMu.Lock()
 	s.lastUpdate = nil
 	s.updateMu.Unlock()
