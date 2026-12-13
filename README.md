@@ -4,10 +4,12 @@
 
 # Wisp
 
+[![Loopthread activity](https://loopthread.dev/api/badge.svg)](https://loopthread.dev/)
+
 A small system-tray app for controlling Philips Hue lights. The tray icon
 is a little glowing wisp whose colour and brightness reflect your default
-room, and both the tray menu and the main window control your rooms and
-individual lights.
+room. Both the tray menu and the main window control your rooms, and the
+window also controls individual lights.
 
 Wisp talks directly to your Hue Bridge on the local network — no account,
 no cloud. You need a Hue Bridge on the same network as this computer.
