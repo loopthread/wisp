@@ -27,8 +27,10 @@ Vue 3 frontend in `frontend/`).
   Bridge key to an unpinned endpoint. Missing/changed pin ⇒ error, pair again.
 - **An unreadable keychain at login is not "unpaired".**
   `store.ErrKeyUnavailable` keeps the saved pairing: `waitForKey` retries with
-  backoff (2s doubling to 30s) until the key appears, and a generation/wait
-  token cancels stale waits. Don't turn this into a re-pair prompt.
+  backoff (2s doubling, capped at 32s: 2, 4, 8, 16, 32, … — distinct from the
+  SSE reconnect backoff in `controller.go`, which caps at 30s) until the key
+  appears, and a generation/wait token cancels stale waits. Don't turn this
+  into a re-pair prompt.
 - **Tray/window behaviour is deliberate.** Close hides the window to the tray
   (`WindowClosing` hook cancels + hides; quit lives in the tray menu only);
   tray click toggles the window anchored at the tray (`AttachWindow`), right-
@@ -53,17 +55,18 @@ Vue 3 frontend in `frontend/`).
 
   ```sh
   go test ./...                                  # backend tests
-  go test ./internal/hue -run TestRGBToXY        # one focused test
+  go test ./internal/hue -run TestRGBToXYKnownVectors  # one focused test
   wails3 generate bindings -ts -i                # after changing WispService methods/DTOs
-  wails3 build                                   # frontend (pnpm) + Go binary -> bin/wisp
+  wails3 build                                   # frontend (pnpm) + Go binary -> bin/
   wails3 dev                                     # Vite on port 9245 (WAILS_VITE_PORT, strictPort)
   ```
 
-- After changing Go services, run `wails3 generate bindings -ts -i` and commit
-  the regenerated `frontend/bindings/` — CI (`build-wisp`) regenerates and
-  fails on `git diff` in that directory, and the frontend won't typecheck
-  without them. There is no frontend lint/test script; typechecking is
-  `vue-tsc`, run as part of `pnpm build` in `frontend/`.
+- After changing Go services, run `wails3 generate bindings -ts -i`, commit
+  the regenerated `frontend/bindings/`, and only then `pnpm build` — CI
+  (`build-wisp`) regenerates and fails on `git diff` in that directory, and
+  the frontend won't typecheck without them. There is no frontend lint/test
+  script; typechecking is `vue-tsc`, run as part of `pnpm build` in
+  `frontend/`.
 - After changing `build/config.yml` `info:`/`fileAssociations:`, run
   `wails3 task common:update:build-assets` and commit the result.
 - **There is no `ci.yml`.** PRs get only the pr-title check; `go test ./...`
@@ -80,15 +83,17 @@ Vue 3 frontend in `frontend/`).
   title follows Conventional Commits — a squash merge reuses the PR title as
   the commit, and release-please derives versions from it.
 
-Layout: `main.go` (bootstrap, `runtime`, window/tray/single-instance claim),
-`controller.go` (`Hub`), `traymenu.go` (menu builder), `wispservice.go`
-(frontend bindings/DTOs), `singleinstance.go`, `assets_{dev,prod}.go`;
-`internal/hue` (CLIP v2 client, discovery, pairing, events, colour math,
-presets), `internal/store` (config JSON + OS keychain; the Bridge key is
-never in `config.json`), `internal/autostart` (per-OS login items),
-`internal/update` (manifest-only updater provider), `internal/tray` (orb icon
-renderer). `icons/icon.svg` is the canonical icon; `build/appicon.*` are
-generated platform inputs — regenerate instead of hand-editing bitmaps.
+Non-obvious layout: `internal/store` (config JSON + OS keychain, with a 0600
+credentials-file fallback; the Bridge key is never in `config.json`),
+`internal/update` (manifest-only updater provider), and `internal/tray`
+(`RenderMark` orb renderer — the tray *menu* builder is the root
+`traymenu.go`). Single-instance (`singleinstance.go`) claims fixed
+`127.0.0.1:47821`: a second launch asks the first to show its window, but a
+busy port with no Wisp health response continues without the lock.
+`icons/icon.svg` is the canonical icon and `build/appicon.svg` an identical
+copy — keep them in sync; `build/appicon.png`/`appicon.icon` feed
+`wails3 task common:generate:icons`, so regenerate rather than hand-editing
+bitmaps.
 
 ## Release automation (canonical)
 
@@ -144,7 +149,9 @@ Non-negotiables (short form; contract wins):
 Configured by `release-please-config.json` (annotation and JSONPath
 extra-files). `.release-please-manifest.json` records the last released
 version and is maintained by release-please; never hand-edit it. The
-`build-wisp` action re-stamps all four in CI for unstable builds only.
+`build-wisp` action re-stamps all four from its `version` input on every
+build — load-bearing for unstable; for stable, the `validate` job has
+already required the tag to match all four.
 
 ### Documented exceptions to the contract
 
