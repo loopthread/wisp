@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -454,6 +455,312 @@ func TestLightChangeDoesNotMoveRoomMaster(t *testing.T) {
 	}})
 	if got := hub.StateOf(room).Brightness; got != 20 {
 		t.Errorf("room-wide change should move master to 20, got %v", got)
+	}
+}
+
+// statefulBridge is a fake Hue Bridge with two lights in one room.
+// A grouped_light PUT updates only the grouped view: member light
+// resources keep their old brightness until setMember simulates the
+// Bridge/Zigbee propagation catching up. A direct light PUT updates
+// that member immediately.
+type statefulBridge struct {
+	mu                sync.Mutex
+	groupedBrightness float64
+	members           map[string]float64
+	lightGate         chan struct{}
+	lightStarted      chan struct{}
+	startOnce         sync.Once
+}
+
+func newStatefulBridge() *statefulBridge {
+	return &statefulBridge{
+		groupedBrightness: 80,
+		members:           map[string]float64{"light-1": 80, "light-2": 80},
+	}
+}
+
+func (b *statefulBridge) setMember(id string, brightness float64) {
+	b.mu.Lock()
+	b.members[id] = brightness
+	b.mu.Unlock()
+}
+
+func (b *statefulBridge) handler(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/room"):
+		_, _ = w.Write([]byte(`{"errors":[],"data":[{
+			"id":"room-1","type":"room","metadata":{"name":"Living Room"},
+			"children":[{"rid":"dev-1","rtype":"device"}],
+			"services":[{"rid":"grp-1","rtype":"grouped_light"}]}]}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/device"):
+		_, _ = w.Write([]byte(`{"errors":[],"data":[{
+			"id":"dev-1","type":"device",
+			"services":[{"rid":"light-1","rtype":"light"},{"rid":"light-2","rtype":"light"}]}]}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/light"):
+		if b.lightGate != nil {
+			b.startOnce.Do(func() { close(b.lightStarted) })
+			<-b.lightGate
+		}
+		b.mu.Lock()
+		l1, l2 := b.members["light-1"], b.members["light-2"]
+		b.mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"errors":[],"data":[`+
+			`{"id":"light-1","type":"light","metadata":{"name":"Ceiling"},"on":{"on":true},"dimming":{"brightness":%g}},`+
+			`{"id":"light-2","type":"light","metadata":{"name":"Lamp"},"on":{"on":true},"dimming":{"brightness":%g}}]}`, l1, l2)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/grouped_light"):
+		b.mu.Lock()
+		grouped := b.groupedBrightness
+		b.mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"errors":[],"data":[{
+			"id":"grp-1","type":"grouped_light","on":{"on":true},
+			"dimming":{"brightness":%g}}]}`, grouped)
+	case r.Method == http.MethodPut:
+		body, _ := io.ReadAll(r.Body)
+		var patch hue.Patch
+		if err := json.Unmarshal(body, &patch); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		b.mu.Lock()
+		if strings.Contains(r.URL.Path, "/grouped_light/") && patch.Dimming != nil {
+			b.groupedBrightness = patch.Dimming.Brightness
+		}
+		if id, ok := strings.CutPrefix(r.URL.Path, "/clip/v2/resource/light/"); ok && patch.Dimming != nil {
+			b.members[id] = patch.Dimming.Brightness
+		}
+		b.mu.Unlock()
+		_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func newStatefulTestHub(t *testing.T, bridge *statefulBridge) *Hub {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(bridge.handler))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "https://")
+	return NewHub(hue.NewClient(host, "k", hue.CertificateFingerprint(srv.Certificate())), &store.Config{})
+}
+
+func lightBrightness(t *testing.T, hub *Hub, id string) float64 {
+	t.Helper()
+	light, ok := hub.LightByID(id)
+	if !ok || light.Dimming == nil {
+		t.Fatalf("light %s missing dimming: %+v", id, light)
+	}
+	return light.Dimming.Brightness
+}
+
+func hasPendingLight(hub *Hub, id string) bool {
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	_, ok := hub.pendingLights[id]
+	return ok
+}
+
+// Regression: after a room brightness change, adjusting one light must
+// not reset the other lights to their pre-room-change brightness when
+// the post-write Refresh returns a member snapshot that does not yet
+// reflect the room change.
+func TestRoomChangeSurvivesRefreshAndSingleLightChange(t *testing.T) {
+	bridge := newStatefulBridge()
+	hub := newStatefulTestHub(t, bridge)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	room := hub.Rooms()[0]
+
+	if err := hub.SetRoom(room.ID, hue.BrightnessPatch(50)); err != nil {
+		t.Fatal(err)
+	}
+	// Post-write reconcile while the Bridge member view still lags.
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := lightBrightness(t, hub, "light-2"); got != 50 {
+		t.Fatalf("refresh after room change regressed light-2 to %v, want 50", got)
+	}
+	if got := hub.StateOf(room).Brightness; got != 50 {
+		t.Fatalf("refresh after room change regressed room master to %v, want 50", got)
+	}
+
+	if err := hub.SetLight("light-1", hue.BrightnessPatch(20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := lightBrightness(t, hub, "light-1"); got != 20 {
+		t.Errorf("light-1 = %v, want 20", got)
+	}
+	if got := lightBrightness(t, hub, "light-2"); got != 50 {
+		t.Errorf("single-light change reset light-2 to %v, want 50 (pre-room value was 80)", got)
+	}
+	if got := hub.StateOf(room).Brightness; got != 50 {
+		t.Errorf("room master = %v, want 50", got)
+	}
+
+	// Once the Bridge member view confirms the room value, the pending
+	// write clears and later snapshots stand on their own.
+	bridge.setMember("light-2", 50)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := lightBrightness(t, hub, "light-2"); got != 50 {
+		t.Fatalf("confirmed light-2 = %v, want 50", got)
+	}
+	if hasPendingLight(hub, "light-2") {
+		t.Error("confirmed room write should clear the pending light-2 patch")
+	}
+
+	// An external change reported over the event stream contradicts a
+	// pending local write: the Bridge report wins and clears it, so a
+	// later refresh cannot resurrect the local value.
+	if err := hub.SetLight("light-2", hue.BrightnessPatch(70)); err != nil {
+		t.Fatal(err)
+	}
+	bridge.setMember("light-2", 30)
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-2","type":"light","dimming":{"brightness":30}}`),
+	}})
+	if got := lightBrightness(t, hub, "light-2"); got != 30 {
+		t.Errorf("external event light-2 = %v, want 30", got)
+	}
+	if hasPendingLight(hub, "light-2") {
+		t.Error("contradicting event should clear the pending light-2 patch")
+	}
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := lightBrightness(t, hub, "light-2"); got != 30 {
+		t.Errorf("refresh after external event light-2 = %v, want 30", got)
+	}
+}
+
+// A Refresh whose fetch spans a room write must not install its older
+// snapshot over the write when it completes.
+func TestRefreshSpanningRoomWriteDoesNotRegressLights(t *testing.T) {
+	bridge := newStatefulBridge()
+	hub := newStatefulTestHub(t, bridge)
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	room := hub.Rooms()[0]
+
+	bridge.lightGate = make(chan struct{})
+	bridge.lightStarted = make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- hub.Refresh() }()
+	<-bridge.lightStarted
+
+	if err := hub.SetRoom(room.ID, hue.BrightnessPatch(50)); err != nil {
+		t.Fatal(err)
+	}
+	close(bridge.lightGate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := lightBrightness(t, hub, "light-1"); got != 50 {
+		t.Errorf("spanning refresh regressed light-1 to %v, want 50", got)
+	}
+	if got := lightBrightness(t, hub, "light-2"); got != 50 {
+		t.Errorf("spanning refresh regressed light-2 to %v, want 50", got)
+	}
+	if got := hub.StateOf(room).Brightness; got != 50 {
+		t.Errorf("spanning refresh regressed room master to %v, want 50", got)
+	}
+}
+
+// Regression: in colour (xy) mode the Bridge reports color_temperature
+// with mirek null and mirek_valid false. Adopting that verbatim on a
+// refresh made a temperature-capable light's temperature control
+// disappear (the UI gates the slider on Mirek > 0). The last valid
+// mirek must survive refreshes and events that report no valid mirek,
+// while a new valid mirek still wins.
+func TestRefreshPreservesLastValidMirekWhenBridgeReportsColourMode(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/room"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{
+				"id":"room-1","type":"room","metadata":{"name":"Living Room"},
+				"children":[{"rid":"light-1","rtype":"light"}],
+				"services":[{"rid":"grp-1","rtype":"grouped_light"}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{
+				"id":"light-1","type":"light","metadata":{"name":"Ceiling"},
+				"on":{"on":true},"dimming":{"brightness":80},
+				"color_temperature":{"mirek":null,"mirek_valid":false,
+					"mirek_schema":{"mirek_minimum":153,"mirek_maximum":500}},
+				"color":{"xy":{"x":0.5,"y":0.4},"gamut_type":"C"}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/grouped_light"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[{
+				"id":"grp-1","type":"grouped_light","on":{"on":true},
+				"dimming":{"brightness":80},
+				"color_temperature":{"mirek":null,"mirek_valid":false,
+					"mirek_schema":{"mirek_minimum":153,"mirek_maximum":500}}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/device"):
+			_, _ = w.Write([]byte(`{"errors":[],"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	hub := NewHub(hue.NewClient(strings.TrimPrefix(server.URL, "https://"), "k", hue.CertificateFingerprint(server.Certificate())), &store.Config{})
+
+	schema := &hue.MirekSchema{MirekMinimum: 153, MirekMaximum: 500}
+	hub.rooms = []hue.Room{{
+		ID:       "room-1",
+		Services: []hue.ResourceRef{{RID: "grp-1", RType: "grouped_light"}},
+		Children: []hue.ResourceRef{{RID: "light-1", RType: "light"}},
+	}}
+	hub.lights = map[string]hue.Light{
+		"light-1": {ID: "light-1", On: hue.OnOff{On: true}, Dimming: &hue.Dimming{Brightness: 80},
+			ColorTemperature: &hue.ColorTemperature{Mirek: 370, MirekSchema: schema}},
+	}
+	hub.grouped = map[string]hue.GroupedLight{
+		"grp-1": {ID: "grp-1", On: hue.OnOff{On: true}, Dimming: &hue.Dimming{Brightness: 80},
+			ColorTemperature: &hue.ColorTemperature{Mirek: 370, MirekSchema: schema}},
+	}
+	hub.refreshed = true
+
+	if err := hub.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	light, ok := hub.LightByID("light-1")
+	if !ok || light.ColorTemperature == nil || light.ColorTemperature.Mirek != 370 {
+		t.Fatalf("refresh with mirek null lost the last valid temp: %+v", light.ColorTemperature)
+	}
+	if light.ColorTemperature.MirekSchema == nil || light.ColorTemperature.MirekSchema.MirekMinimum != 153 {
+		t.Errorf("preserved temp lost its schema: %+v", light.ColorTemperature)
+	}
+	if st := hub.StateOf(hub.Rooms()[0]); !st.HasTemp || st.Mirek != 370 {
+		t.Errorf("room temp after refresh = %+v, want HasTemp with mirek 370", st)
+	}
+
+	// An event reporting mirek 0 / invalid must not erase it either.
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light","color_temperature":{"mirek":0,"mirek_valid":false}}`),
+	}})
+	if light, _ = hub.LightByID("light-1"); light.ColorTemperature == nil || light.ColorTemperature.Mirek != 370 {
+		t.Errorf("invalid-mirek event erased temp: %+v", light.ColorTemperature)
+	}
+	// mirek:0 (not null) so the merge actually zeroes the field and the
+	// preservation path is what restores it; a JSON null would be a
+	// no-op on merge and the assertion would pass without it.
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"grp-1","type":"grouped_light","color_temperature":{"mirek":0,"mirek_valid":false}}`),
+	}})
+	if grouped := hub.Snapshot().Grouped["grp-1"]; grouped.ColorTemperature == nil || grouped.ColorTemperature.Mirek != 370 {
+		t.Errorf("invalid-mirek grouped event erased room temp: %+v", grouped.ColorTemperature)
+	}
+
+	// A genuinely new valid mirek wins over the preserved one.
+	hub.ApplyEvent(hue.EventBatch{Type: "update", Data: []json.RawMessage{
+		json.RawMessage(`{"id":"light-1","type":"light","color_temperature":{"mirek":300,"mirek_valid":true}}`),
+	}})
+	if light, _ = hub.LightByID("light-1"); light.ColorTemperature == nil || light.ColorTemperature.Mirek != 300 {
+		t.Errorf("valid mirek event should win: %+v", light.ColorTemperature)
 	}
 }
 

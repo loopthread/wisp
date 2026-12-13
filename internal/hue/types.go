@@ -50,7 +50,12 @@ type MirekSchema struct {
 	MirekMaximum int `json:"mirek_maximum"`
 }
 
-// ColorTemperature is present on temp-capable lights.
+// ColorTemperature is present on temp-capable lights. When the light
+// is in colour (xy) mode rather than colour-temperature mode the
+// Bridge reports mirek as null (decoding to 0 here; the accompanying
+// mirek_valid flag is false), while still advertising the schema: the
+// capability is stable, only the current mirek is invalid. Validity is
+// therefore keyed on Mirek > 0 throughout the hub.
 type ColorTemperature struct {
 	Mirek       int          `json:"mirek"`
 	MirekSchema *MirekSchema `json:"mirek_schema,omitempty"`

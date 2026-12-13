@@ -21,12 +21,15 @@ import (
 type Hub struct {
 	client *hue.Client
 
-	mu              sync.RWMutex
-	rooms           []hue.Room
-	lights          map[string]hue.Light
-	devices         map[string]hue.Device
-	grouped         map[string]hue.GroupedLight
-	roomMaster      map[string]RoomMaster
+	mu         sync.RWMutex
+	rooms      []hue.Room
+	lights     map[string]hue.Light
+	devices    map[string]hue.Device
+	grouped    map[string]hue.GroupedLight
+	roomMaster map[string]RoomMaster
+	// pendingLights holds unconfirmed local writes per light; see
+	// recordPendingLightLocked.
+	pendingLights   map[string]hue.Patch
 	reachable       bool
 	streamConnected bool
 	refreshed       bool
@@ -49,14 +52,15 @@ func NewHub(client *hue.Client, cfg *store.Config) *Hub {
 		cfg = &store.Config{}
 	}
 	return &Hub{
-		client:     client,
-		lights:     map[string]hue.Light{},
-		devices:    map[string]hue.Device{},
-		grouped:    map[string]hue.GroupedLight{},
-		roomMaster: map[string]RoomMaster{},
-		cfg:        cfg.Clone(),
-		notifyCh:   make(chan struct{}, 1),
-		refreshCh:  make(chan struct{}, 1),
+		client:        client,
+		lights:        map[string]hue.Light{},
+		devices:       map[string]hue.Device{},
+		grouped:       map[string]hue.GroupedLight{},
+		roomMaster:    map[string]RoomMaster{},
+		pendingLights: map[string]hue.Patch{},
+		cfg:           cfg.Clone(),
+		notifyCh:      make(chan struct{}, 1),
+		refreshCh:     make(chan struct{}, 1),
 	}
 }
 
@@ -144,18 +148,29 @@ func (h *Hub) Refresh() error {
 	h.mu.Lock()
 	if fetchErr == nil {
 		h.rooms = cloneRooms(rooms)
+		previousLights := h.lights
 		h.lights = make(map[string]hue.Light, len(lights))
 		for _, light := range lights {
-			h.lights[light.ID] = cloneLight(light)
+			cloned := cloneLight(light)
+			if previous, ok := previousLights[light.ID]; ok {
+				preserveLastValidTemp(&cloned.ColorTemperature, previous.ColorTemperature)
+			}
+			h.lights[light.ID] = cloned
 		}
 		h.devices = make(map[string]hue.Device, len(devices))
 		for _, device := range devices {
 			h.devices[device.ID] = cloneDevice(device)
 		}
+		previousGrouped := h.grouped
 		h.grouped = make(map[string]hue.GroupedLight, len(grouped))
 		for _, group := range grouped {
-			h.grouped[group.ID] = cloneGroupedLight(group)
+			cloned := cloneGroupedLight(group)
+			if previous, ok := previousGrouped[group.ID]; ok {
+				preserveLastValidTemp(&cloned.ColorTemperature, previous.ColorTemperature)
+			}
+			h.grouped[group.ID] = cloned
 		}
+		h.reconcilePendingLightsLocked()
 		for _, room := range h.rooms {
 			h.syncRoomMasterLocked(room)
 		}
@@ -338,6 +353,7 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 					changed = true
 				}
 				delete(h.lights, head.ID)
+				delete(h.pendingLights, head.ID)
 			case "grouped_light":
 				if _, ok := h.grouped[head.ID]; ok {
 					changed = true
@@ -370,8 +386,18 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 			} else {
 				cur = cloneLight(cur)
 			}
+			previous := cloneLight(cur)
 			if json.Unmarshal(raw, &cur) == nil {
+				preserveLastValidTemp(&cur.ColorTemperature, previous.ColorTemperature)
 				h.lights[head.ID] = cur
+				if pending, ok := h.pendingLights[head.ID]; ok {
+					remaining := pendingAfterLightEvent(cur, pending, raw)
+					if patchIsEmpty(remaining) {
+						delete(h.pendingLights, head.ID)
+					} else {
+						h.pendingLights[head.ID] = remaining
+					}
+				}
 				changed = true
 				if !ok {
 					// A newly added light needs its metadata and
@@ -386,7 +412,9 @@ func (h *Hub) applyEventLocked(batch hue.EventBatch) bool {
 			} else {
 				cur = cloneGroupedLight(cur)
 			}
+			previous := cloneGroupedLight(cur)
 			if json.Unmarshal(raw, &cur) == nil {
+				preserveLastValidTemp(&cur.ColorTemperature, previous.ColorTemperature)
 				h.grouped[head.ID] = cur
 				changed = true
 				if !ok {
@@ -624,6 +652,158 @@ func (h *Hub) applyMasterPatchLocked(roomID string, patch hue.Patch) {
 		master.Color = &color
 	}
 	h.roomMaster[roomID] = master
+}
+
+// pendingLights holds, per light, the fields of the latest local writes
+// (room or single-light) that a Bridge snapshot has not yet confirmed.
+// A room command is mirrored onto member lights optimistically, but the
+// Bridge member view can lag the grouped change (and a Refresh fetch can
+// span a write); installing such a snapshot verbatim regressed untouched
+// lights to their pre-command values. Reconciling pending fields over
+// each snapshot keeps the user's command visible until the Bridge
+// confirms it (snapshot or event agrees) or contradicts it (an event
+// reports a different value, e.g. an external change, which wins).
+// Callers must hold h.mu for every pendingLights access.
+
+// recordPendingLightLocked merges a completed local write into the
+// light's pending patch, superseding earlier fields of the same kind.
+// Callers must hold h.mu.
+func (h *Hub) recordPendingLightLocked(lightID string, patch hue.Patch) {
+	if patchIsEmpty(patch) {
+		return
+	}
+	if h.pendingLights == nil {
+		h.pendingLights = map[string]hue.Patch{}
+	}
+	merged := clonePatch(h.pendingLights[lightID])
+	if patch.On != nil {
+		on := *patch.On
+		merged.On = &on
+	}
+	if patch.Dimming != nil {
+		dimming := *patch.Dimming
+		merged.Dimming = &dimming
+	}
+	if patch.ColorTemp != nil {
+		temperature := *patch.ColorTemp
+		merged.ColorTemp = &temperature
+	}
+	if patch.Color != nil {
+		color := *patch.Color
+		merged.Color = &color
+	}
+	h.pendingLights[lightID] = merged
+}
+
+// reconcilePendingLightsLocked reapplies unconfirmed local writes over
+// the just-installed snapshot. Fields the snapshot already agrees with
+// are confirmed and dropped; the rest stay pending. Callers must hold
+// h.mu.
+func (h *Hub) reconcilePendingLightsLocked() {
+	for id, pending := range h.pendingLights {
+		light, ok := h.lights[id]
+		if !ok {
+			delete(h.pendingLights, id)
+			continue
+		}
+		remaining := reconcilePatchOnLight(&light, pending)
+		h.lights[id] = light
+		if patchIsEmpty(remaining) {
+			delete(h.pendingLights, id)
+		} else {
+			h.pendingLights[id] = remaining
+		}
+	}
+}
+
+// reconcilePatchOnLight applies the fields of patch that light does not
+// yet agree with and returns the still-unconfirmed remainder.
+func reconcilePatchOnLight(light *hue.Light, patch hue.Patch) hue.Patch {
+	var remaining hue.Patch
+	if patch.On != nil && light.On.On != patch.On.On {
+		remaining.On = patch.On
+	}
+	if patch.Dimming != nil &&
+		(light.Dimming == nil || math.Abs(light.Dimming.Brightness-patch.Dimming.Brightness) > 0.5) {
+		remaining.Dimming = patch.Dimming
+	}
+	if patch.ColorTemp != nil &&
+		(light.ColorTemperature == nil || light.ColorTemperature.Mirek != patch.ColorTemp.Mirek) {
+		remaining.ColorTemp = patch.ColorTemp
+	}
+	if patch.Color != nil && !colorXYEqual(light.Color, patch.Color) {
+		remaining.Color = patch.Color
+	}
+	applyPatchToLight(light, remaining)
+	return remaining
+}
+
+func colorXYEqual(a, b *hue.Color) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return math.Abs(a.XY.X-b.XY.X) <= 0.0005 && math.Abs(a.XY.Y-b.XY.Y) <= 0.0005
+}
+
+// pendingAfterLightEvent folds one merged light event into the light's
+// pending patch. A field present in the event and agreeing with the
+// pending value is confirmed and dropped; a present field that disagrees
+// means the Bridge moved the light elsewhere (e.g. an external change),
+// so the whole pending patch is dropped and the event value stands.
+// Fields absent from the event stay pending. light is the post-merge
+// state, so present fields hold the event's values.
+func pendingAfterLightEvent(light hue.Light, pending hue.Patch, raw json.RawMessage) hue.Patch {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return pending
+	}
+	remaining := clonePatch(pending)
+	if _, present := fields["on"]; present && pending.On != nil {
+		if light.On.On != pending.On.On {
+			return hue.Patch{}
+		}
+		remaining.On = nil
+	}
+	if _, present := fields["dimming"]; present && pending.Dimming != nil {
+		if light.Dimming == nil || math.Abs(light.Dimming.Brightness-pending.Dimming.Brightness) > 0.5 {
+			return hue.Patch{}
+		}
+		remaining.Dimming = nil
+	}
+	if _, present := fields["color_temperature"]; present && pending.ColorTemp != nil {
+		if light.ColorTemperature == nil || light.ColorTemperature.Mirek != pending.ColorTemp.Mirek {
+			return hue.Patch{}
+		}
+		remaining.ColorTemp = nil
+	}
+	if _, present := fields["color"]; present && pending.Color != nil {
+		if !colorXYEqual(light.Color, pending.Color) {
+			return hue.Patch{}
+		}
+		remaining.Color = nil
+	}
+	return remaining
+}
+
+func clonePatch(patch hue.Patch) hue.Patch {
+	var out hue.Patch
+	if patch.On != nil {
+		on := *patch.On
+		out.On = &on
+	}
+	if patch.Dimming != nil {
+		dimming := *patch.Dimming
+		out.Dimming = &dimming
+	}
+	if patch.ColorTemp != nil {
+		temperature := *patch.ColorTemp
+		out.ColorTemp = &temperature
+	}
+	if patch.Color != nil {
+		color := *patch.Color
+		out.Color = &color
+	}
+	return out
 }
 
 // syncRoomMasterLocked reconciles one room's master controls with the
@@ -931,8 +1111,10 @@ func (h *Hub) setRoom(ctx context.Context, roomID string, patch hue.Patch) error
 	}
 	for _, roomLight := range roomLights {
 		if current, ok := h.lights[roomLight.ID]; ok {
-			applyPatchToLight(&current, filteredPatchForLight(roomLight, patch))
+			filtered := filteredPatchForLight(roomLight, patch)
+			applyPatchToLight(&current, filtered)
 			h.lights[roomLight.ID] = current
+			h.recordPendingLightLocked(roomLight.ID, filtered)
 		}
 	}
 	h.applyMasterPatchLocked(roomID, patch)
@@ -959,6 +1141,7 @@ func (h *Hub) setLight(ctx context.Context, lightID string, patch hue.Patch) err
 	if light, ok := h.lights[lightID]; ok {
 		applyPatchToLight(&light, patch)
 		h.lights[lightID] = light
+		h.recordPendingLightLocked(lightID, patch)
 	}
 	h.mu.Unlock()
 	h.notify()
@@ -1118,6 +1301,40 @@ func cloneGroupedLight(group hue.GroupedLight) hue.GroupedLight {
 	}
 	group.Color = cloneColor(group.Color)
 	return group
+}
+
+// preserveLastValidTemp keeps a resource's last valid colour
+// temperature (and schema) when a newer snapshot or event reports none.
+// The Bridge reports mirek as null/0 whenever a light is in colour
+// (xy) mode instead of colour-temperature mode, even though the light
+// remains temperature-capable; adopting that verbatim made the
+// per-light temperature control vanish after a refresh. A valid new
+// mirek always wins, and a missing schema is borrowed from the
+// previous report.
+func preserveLastValidTemp(current **hue.ColorTemperature, previous *hue.ColorTemperature) {
+	if *current != nil && (*current).Mirek > 0 {
+		if (*current).MirekSchema == nil && previous != nil {
+			(*current).MirekSchema = cloneMirekSchema(previous.MirekSchema)
+		}
+		return
+	}
+	if previous == nil || previous.Mirek <= 0 {
+		return
+	}
+	preserved := cloneColorTemperature(previous)
+	if *current != nil && (*current).MirekSchema != nil {
+		preserved.MirekSchema = cloneMirekSchema((*current).MirekSchema)
+	}
+	*current = preserved
+}
+
+func cloneColorTemperature(temperature *hue.ColorTemperature) *hue.ColorTemperature {
+	if temperature == nil {
+		return nil
+	}
+	copy := *temperature
+	copy.MirekSchema = cloneMirekSchema(temperature.MirekSchema)
+	return &copy
 }
 
 func cloneMirekSchema(schema *hue.MirekSchema) *hue.MirekSchema {
