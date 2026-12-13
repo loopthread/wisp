@@ -4,80 +4,102 @@
 
 # Wisp
 
-A small cross-platform system-tray app for controlling Philips Hue lights.
-Its tray icon is a little glowing wisp whose colour/brightness reflects
-the lights (default room).
+A small system-tray app for controlling Philips Hue lights. The tray icon
+is a little glowing wisp whose colour and brightness reflect your default
+room, and both the tray menu and the main window control your rooms and
+individual lights.
 
-**Status:** working against a real Bridge (discovery, link-button
-pairing, keychain storage, certificate pinning), live state via CLIP v2
-SSE + 30s poll, full tray menu (favourites, room preset submenus, all
-on/off, dynamic wisp icon), and window controls (room + per-light
-brightness/temp/colour), startup-on-login (all 3 OSes), single-instance,
-and file logging. Remaining stretch: signed installers.
+Wisp talks directly to your Hue Bridge on the local network — no account,
+no cloud. You need a Hue Bridge on the same network as this computer.
 
-## Build & run
+## Install
 
-Prerequisites: Go 1.26+, Node via pnpm (`pnpm` on PATH), and on Linux
-GTK4 + WebKitGTK 6.0 dev packages (`wails3 doctor` checks everything).
+Download the archive for your platform from the
+[releases page](https://github.com/loopthread/wisp/releases), extract it,
+and run the program inside (`./wisp` on Linux/macOS, `wisp.exe` on
+Windows):
 
-```sh
-go test ./...              # backend tests
-wails3 generate bindings   # after changing Go services
-wails3 build               # frontend (pnpm) + Go binary -> bin/wisp
-./bin/wisp
-```
+| Platform | Download |
+|---|---|
+| Linux (x86_64) | `wisp-<version>-linux-x86_64.tar.gz` |
+| Windows (x86_64) | `wisp-<version>-windows-amd64.tar.gz` |
+| macOS (Apple silicon) | `wisp-<version>-macos-arm64.tar.gz` |
 
-Dev mode: `wails3 dev` (the Taskfile defaults `PACKAGE_MANAGER=pnpm`).
+Notes:
 
-## Releases
+- There is no macOS build for Intel machines.
+- On Linux, Wisp needs the GTK 4 and WebKitGTK 6.0 runtime libraries.
+- Releases are plain archives, not signed installers, so your operating
+  system may warn the first time you run Wisp.
 
-Wisp follows the Loopthread shared release contract (summarised in
-[AGENTS.md](AGENTS.md)):
+## Getting started
 
-- **Stable:** release-please PR bumps version/changelog → merge →
-  `vX.Y.Z` tag → shared publisher attaches immutable assets
-  `wisp-<version>-<target>.tar.gz` plus `manifest.json`.
-- **Unstable:** every push to `main` that changes code rebuilds the single moving
-  `unstable` prerelease, stamped
-  `v<base>-unstable.<YYYYMMDD>.<short-sha>` (never marked latest).
+Launch Wisp and look in your system tray (menu bar on macOS):
 
-Conventional Commits drive versioning — never hand-bump versions or
-push tags. The self-updater reads each channel's `manifest.json`, selects
-the exact contract asset for the platform, and verifies its sha256 and size
-before installing.
+- **Click** the tray icon to open or hide the main window.
+- **Right-click** it for the tray menu.
+- **Closing the window only hides it.** To quit, use “Quit Wisp” in the
+  tray menu.
 
-## Release smoke checklist
+On first launch the window asks you to set up your Bridge:
 
-1. Wisp icon appears in the system tray (KDE: StatusNotifierItem).
-2. Clicking the tray icon toggles the main window anchored at the tray;
-   right-clicking opens the menu.
-3. Pair a Bridge, then verify room and per-light controls in both the window
-   and tray. External changes should appear through SSE without waiting for the
-   30-second reconciliation poll.
-4. Disconnect the Bridge: controls disable, the status changes, and the tray
-   wisp flickers. Reconnect and verify state converges without a restart.
-5. Close the window to hide it; “Open Wisp” restores it; “Quit Wisp” exits.
-6. Check discovery with no Bridges present, then retry. Check a failed pairing
-   attempt and confirm the error is visible.
-7. Confirm “Forget bridge” requires confirmation and returns Wisp to setup.
-8. Verify start-on-login, log-path display, keyboard focus, reduced motion, and
-   the 480×420 minimum window size.
+1. Choose **Discover bridges** and select yours.
+2. Choose **Pair**, then press the link button on the Bridge when prompted
+   (you have about 35 seconds).
+3. Wisp stores the pairing key in your operating system's keychain and
+   starts showing your rooms and lights.
 
-## Login startup
+In the window you can switch rooms, turn them on or off, favourite rooms,
+set a default room, and — where the lights support it — adjust brightness,
+colour temperature, and colour per room or per light. The tray menu offers
+the same controls in compact form: favourite rooms and the default room up
+top, per-room brightness/temperature/colour presets under “All Rooms”, and
+“All lights on/off”. Changes made elsewhere (in the Hue app, by a switch,
+and so on) appear in Wisp automatically.
 
-Wisp can start before the desktop keychain (KWallet, GNOME Keyring) is ready.
-In that case it keeps the saved pairing and waits for the key instead of asking
-you to pair again. The window and tray show the waiting state, and live control
-starts as soon as the key is readable.
+## Preferences and updates
+
+The window's **Preferences** section has:
+
+- **Start on login** — launch Wisp automatically when you sign in.
+- **Update channel** — *Stable* follows tagged releases; *Unstable*
+  follows the latest build from the main branch. Wisp checks for updates
+  when it starts and verifies downloads before installing them. When an
+  update is ready, choose **Restart to finish**.
+- The **log file path**, for troubleshooting.
+
+Settings and the log file (`wisp.log`) live in a `wisp` folder inside your
+user configuration directory; the Bridge key itself is kept in the system
+keychain (or a private fallback file if no keychain is available).
+**Forget bridge** in the window removes the pairing and your room
+preferences and returns Wisp to setup.
+
+## Troubleshooting
+
+- **Bridge not discovered:** make sure this computer and the Bridge are on
+  the same local network, then try **Discover bridges** again.
+- **Pairing failed:** click **Pair** first, then press the link button on
+  the Bridge. The window shows the error if it does not succeed.
+- **“Waiting for the saved Bridge key” after login:** the desktop keychain
+  (for example KWallet or GNOME Keyring) may not be ready yet. Wisp keeps
+  your pairing and starts controlling the lights as soon as the key is
+  readable — there is no need to pair again.
+- **Bridge unreachable:** controls disable and the tray wisp flickers;
+  Wisp reconnects on its own when the Bridge is back.
+- **Can't find the window:** it is probably hidden. Click the tray icon,
+  or launch Wisp again to bring the existing window forward.
 
 ## Bridge trust
 
 Hue Bridges use self-signed HTTPS certificates. Wisp captures the Bridge
-certificate’s SHA-256 fingerprint during pairing, stores it with the local
-configuration, and verifies it on every REST and SSE connection. If the
-certificate changes, Wisp fails closed and asks you to pair again rather than
-sending the Bridge application key to an unverified endpoint.
+certificate's fingerprint during pairing, stores it with the local
+configuration, and verifies it on every connection. If the certificate
+changes, Wisp refuses to connect and asks you to pair again, rather than
+sending your Bridge key to an unverified endpoint.
 
 ## License
 
 Wisp is released under the [MIT License](LICENSE).
+
+Contributors: build, test, and release instructions are in
+[AGENTS.md](AGENTS.md).

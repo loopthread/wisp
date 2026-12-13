@@ -1,17 +1,106 @@
 # AGENTS.md — Wisp
 
-Wisp is a cross-platform tray app for Philips Hue lights (Go + Wails v3).
-Tray/window interaction rules are documented in `traymenu.go`/`main.go`
-comments and the Verify checklist below — read them before changing
-behaviour.
+Wisp is a cross-platform tray app for Philips Hue lights (Go + Wails v3,
+Vue 3 frontend in `frontend/`).
+
+## Architecture traps (read the comments in `main.go`/`controller.go` first)
+
+- **`Hub` (`controller.go`) is the single source of truth.** The tray menu,
+  tray icon, and frontend (`WispService.GetState`) all render from it. It is
+  fed by an initial fetch, the CLIP v2 SSE stream, and a 30s reconciliation
+  poll; SSE events arriving during a refresh are queued and replayed onto the
+  new snapshot. Route state/control through `Hub` methods (writes are
+  serialized by `controlMu`, applied optimistically, then a coalesced refresh
+  is scheduled) — do not keep parallel state in `traymenu.go` or the frontend,
+  and do not call `hue.Client` directly from UI layers. Tray menu/icon rebuilds
+  come from the debounced (~150ms) `OnChange` callback only.
+- **Room master state is not the Bridge's `grouped_light`.** The grouped
+  brightness is an average of the on-lights, so `RoomMaster`
+  (`syncRoomMasterLocked`) only adopts member values when *all* lights agree;
+  otherwise only room commands update it. Don't "simplify" this back to using
+  the grouped_light verbatim.
+- **Certificate pinning fails closed.** The Bridge fingerprint is captured
+  (TOFU) at pairing, stored in `config.json`, and checked in
+  `VerifyConnection` on every REST/SSE connection (`internal/hue/client.go`).
+  The `InsecureSkipVerify: true` there replaces CA verification *only* because
+  the pin check does — never remove it, fall back to system trust, or send the
+  Bridge key to an unpinned endpoint. Missing/changed pin ⇒ error, pair again.
+- **An unreadable keychain at login is not "unpaired".**
+  `store.ErrKeyUnavailable` keeps the saved pairing: `waitForKey` retries with
+  backoff (2s doubling to 30s) until the key appears, and a generation/wait
+  token cancels stale waits. Don't turn this into a re-pair prompt.
+- **Tray/window behaviour is deliberate.** Close hides the window to the tray
+  (`WindowClosing` hook cancels + hides; quit lives in the tray menu only);
+  tray click toggles the window anchored at the tray (`AttachWindow`), right-
+  click opens the menu. Do **not** `defer tray.Destroy()` — Wails destroys it
+  on shutdown and a second destroy panics (v3.1.0; see `main.go`). macOS uses
+  accessory activation and must not terminate when the last window closes.
+- **`WispService.GetState` must stay I/O-free** (coherent `Hub.Snapshot()`
+  copy; no network or keychain I/O). The frontend polls it every 5s and
+  suppresses polling while a command is in flight (`frontend/src/App.vue`) —
+  keep that pairing, or stale polls will overwrite fresh state.
+- **Assets:** without the `production` tag, `assets_dev.go` serves
+  `frontend/dist` from disk, so `go test`/`go build` compile with no frontend
+  build. With `production` (`wails3 build`), `assets_prod.go` embeds
+  `frontend/dist` — build the frontend first if you invoke that tag manually.
+
+## Working in this repo
+
+- Prereqs: Go per `go.mod` (≥1.26), Node ≥24 with pnpm (pinned via
+  `packageManager` in `frontend/package.json`; root `Taskfile.yml` defaults to
+  pnpm), Linux also needs GTK4 + WebKitGTK 6.0 dev packages. `wails3 doctor`
+  verifies the lot.
+
+  ```sh
+  go test ./...                                  # backend tests
+  go test ./internal/hue -run TestRGBToXY        # one focused test
+  wails3 generate bindings -ts -i                # after changing WispService methods/DTOs
+  wails3 build                                   # frontend (pnpm) + Go binary -> bin/wisp
+  wails3 dev                                     # Vite on port 9245 (WAILS_VITE_PORT, strictPort)
+  ```
+
+- After changing Go services, run `wails3 generate bindings -ts -i` and commit
+  the regenerated `frontend/bindings/` — CI (`build-wisp`) regenerates and
+  fails on `git diff` in that directory, and the frontend won't typecheck
+  without them. There is no frontend lint/test script; typechecking is
+  `vue-tsc`, run as part of `pnpm build` in `frontend/`.
+- After changing `build/config.yml` `info:`/`fileAssociations:`, run
+  `wails3 task common:update:build-assets` and commit the result.
+- **There is no `ci.yml`.** PRs get only the pr-title check; `go test ./...`
+  runs inside the release/unstable builds (`.github/actions/build-wisp`).
+  Run tests + bindings regeneration yourself before pushing.
+- Live tests are opt-in and skipped by default: `WISP_LIVE_DISCOVER=1`
+  (`TestDiscoverLive`, real LAN) and `WISP_LIVE_UPDATE=1` (real GitHub
+  releases). A green default run does not cover them.
+- Dev overrides without pairing/keychain: `WISP_HUE_KEY` (with
+  `WISP_BRIDGE_HOST` / `WISP_HUE_CERT_FINGERPRINT`) in `bridgeTarget()`, and
+  `WISP_WINDOW_WIDTH` / `WISP_WINDOW_HEIGHT` for the window size.
+- Branch off `main` and PR into `main`; never commit/push to `main` directly
+  (the only exception fleet-wide is `loopthread/agents`). Every commit and PR
+  title follows Conventional Commits — a squash merge reuses the PR title as
+  the commit, and release-please derives versions from it.
+
+Layout: `main.go` (bootstrap, `runtime`, window/tray/single-instance claim),
+`controller.go` (`Hub`), `traymenu.go` (menu builder), `wispservice.go`
+(frontend bindings/DTOs), `singleinstance.go`, `assets_{dev,prod}.go`;
+`internal/hue` (CLIP v2 client, discovery, pairing, events, colour math,
+presets), `internal/store` (config JSON + OS keychain; the Bridge key is
+never in `config.json`), `internal/autostart` (per-OS login items),
+`internal/update` (manifest-only updater provider), `internal/tray` (orb icon
+renderer). `icons/icon.svg` is the canonical icon; `build/appicon.*` are
+generated platform inputs — regenerate instead of hand-editing bitmaps.
 
 ## Release automation (canonical)
 
 Wisp follows the Loopthread shared release contract. **Normative rules:**
-the private `loopthread/agents` repo → `docs/release-contract.md`.
-If this file and the contract disagree, the contract wins — unless an
-explicit exception is documented below. Never invent a per-project release
-scheme; fix shared logic in `loopthread/workflows` by branch + PR.
+the private `loopthread/agents` repo → `docs/release-contract.md` (and
+`docs/workflows.md` before touching any `.github/workflows/*` file, and
+`docs/known-violations.md` before "fixing" a convention gap — e.g. wisp's
+missing `ci.yml` and timeout-less publish caller jobs are known, deliberate
+gaps, not regressions to fix as a side effect). If this file and the contract
+disagree, the contract wins. Never invent a per-project release scheme; fix
+shared logic in `loopthread/workflows` by branch + PR (shared `@main` refs
+are intentional).
 
 | Thing | Where |
 |---|---|
@@ -25,71 +114,53 @@ scheme; fix shared logic in `loopthread/workflows` by branch + PR.
 Non-negotiables (short form; contract wins):
 
 - Stable tags `vX.Y.Z` are immutable once published. Never reuse/delete.
+  A maintainer pushes the tag after the release-please PR merges; agents
+  never push release tags.
 - Unstable is exactly one moving prerelease, tag `unstable`, stamped
-  `v<base>-unstable.<YYYYMMDD>.<short-sha>`, never `latest`.
+  `v<base>-unstable.<YYYYMMDD>.<short-sha>`, never `latest`. It is gated on
+  the shared `code-changed` action, so docs-only pushes (root `*.md`,
+  `docs/**`) publish no new build.
 - Every release ships `manifest.json` from the shared `publish.yml`.
-  Updaters must read the manifest only — never parse tags/titles.
+  Updaters must read the manifest only — never parse tags/titles — select
+  assets by exact contract name, and verify sha256 + size before installing.
 - Assets: `wisp-<version>-<target>.tar.gz` (`linux-x86_64`,
-  `windows-amd64`, `macos-arm64`), uploaded as `release-<target>`
-  artifacts.
-- The tag must match every version manifest (below). Release automation
-  validates this before building.
-- Every commit and PR title follows Conventional Commits. Never hand-bump
-  versions, edit `CHANGELOG.md`, or push release tags — merge the
-  release-please PR instead.
+  `windows-amd64`, `macos-arm64`), uploaded as `release-<target>` artifacts.
+- The tag must match every version manifest (below); the stable workflow's
+  `validate` job refuses to build otherwise.
+- Never hand-bump versions, edit `CHANGELOG.md`, or push release tags —
+  merge the release-please PR instead. (Its CI-on-PR needs the
+  `RELEASE_TOKEN` secret; without it the fallback `GITHUB_TOKEN` won't
+  trigger downstream workflows — see `release-please.yml`.)
 
 ### Version manifests (all synced by release-please)
 
 | Manifest | Field |
 |---|---|
 | `main.go` | `var appVersion` (`// x-release-please-version`) |
-| `build/config.yml` | `info.version` |
+| `build/config.yml` | `info.version` (`# x-release-please-version`) |
 | `frontend/package.json` | `version` |
 | `.release-please-manifest.json` | `"."` |
 
 Configured by `release-please-config.json` (annotation and JSONPath
 extra-files). `.release-please-manifest.json` records the last released
-version and is maintained by release-please; never hand-edit it.
+version and is maintained by release-please; never hand-edit it. The
+`build-wisp` action re-stamps all four in CI for unstable builds only.
 
 ### Documented exceptions to the contract
 
-1. **No Docker, no mobile.** Desktop only: Linux, Windows, and macOS
-   (`§2` Docker and `§7` mobile version codes are N/A; the Android/iOS
-   Wails scaffolding has been removed).
-
-## Working in this repo
-
-Prereqs: Go per `go.mod` (≥1.26), Node ≥24 with pnpm (pinned via
-`packageManager` in `frontend/package.json`; Taskfile defaults to pnpm),
-Linux also needs GTK4 + WebKitGTK 6.0 dev packages. `wails3 doctor`
-verifies the lot.
-
-- Build: `wails3 build` → `bin/wisp`
-- Test: `go test ./...`
-- Dev: `wails3 dev`
-- After changing Go services (`WispService` methods/DTOs): run
-  `wails3 generate bindings` and commit the regenerated
-  `frontend/bindings/` — the frontend will not typecheck without them.
-- After changing `build/config.yml` `info:`: run
-  `wails3 task common:update:build-assets` and commit the result.
-
-Layout: `main.go` (app/window/tray bootstrap, single-instance),
-`controller.go` (hub: state + SSE/poll sync + control),
-`traymenu.go` (tray menu builder), `wispservice.go` (frontend bindings),
-`singleinstance.go`; `internal/hue` (CLIP v2 client, discovery, pairing,
-events, colour math, presets), `internal/store` (config + keychain),
-`internal/autostart` (login items), `internal/update` (manifest-based
-self-updater), `internal/tray` (orb icon renderer).
+1. **Desktop tarballs only.** No Docker image or mobile build is published
+   (contract `§2` Docker and `§7` mobile version codes are N/A; the
+   server/docker Taskfile tasks are unused Wails scaffolding).
 
 ## Verify before claiming done
 
-- [ ] `go test ./...` passes; bindings regenerated if services changed.
-- [ ] Version manifests agree with each other (and with any tag).
-- [ ] Stable: SemVer tag, no prerelease id, publish refuses overwrites.
-- [ ] Unstable: tag `unstable`, title = stamped version, not latest.
-- [ ] `manifest.json` attached by the shared publisher; assets named
-      `wisp-<version>-<target>.tar.gz` with sha256 + size in the manifest.
-- [ ] KDE/Linux manual smoke: window controls, tray menu (right-click),
-      hide-on-close, quit from tray, disconnect/reconnect flicker, and
-      start-on-login before the keychain is unlocked (the saved pairing is
-      kept while Wisp waits for the key).
+- [ ] `go test ./...` passes; bindings regenerated (`git diff --exit-code
+      frontend/bindings` clean) if services changed; `pnpm build` in
+      `frontend/` if frontend code changed.
+- [ ] If release wiring changed: version manifests agree with the tag, stable
+      is plain SemVer with no prerelease id, unstable is the single moving
+      `unstable` tag (not `latest`), and `manifest.json`/asset naming hold.
+- [ ] KDE/Linux manual smoke: tray
+      icon/menu (right-click), click-to-toggle window, hide-on-close, quit
+      from tray, disconnect flicker + reconnect convergence, and
+      start-on-login before the keychain unlocks (pairing kept, no re-pair).
