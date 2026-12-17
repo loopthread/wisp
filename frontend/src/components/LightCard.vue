@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { LightDTO, PatchDTO } from '../../bindings/wisp'
-import { clampedKelvin, kelvin, kelvinRange, pct, toMirek } from '../hue'
+import { clampedKelvin, kelvinRange, toMirek } from '../hue'
+import RangeControl from './RangeControl.vue'
+import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps<{
   light: LightDTO
@@ -26,49 +28,49 @@ const patchRGB = (hex: string) => {
 </script>
 
 <template>
-  <article class="light-card" :class="{ 'is-off': !light.On }">
+  <article class="light-card" :class="{ 'is-on': light.On, 'is-off': !light.On }">
     <div class="light-head">
       <span class="dot" :class="{ on: light.On }" aria-hidden="true"></span>
       <span class="lname" :title="light.Name">{{ light.Name }}</span>
-      <button class="mini" :disabled="disabled" @click="emit('toggle')">
-        {{ light.On ? 'Off' : 'On' }}
-      </button>
+      <span class="light-state" :class="{ on: light.On }">{{ light.On ? 'On' : 'Off' }}</span>
+      <ToggleSwitch
+        :checked="light.On"
+        :disabled="disabled"
+        :label="`Turn ${light.Name} ${light.On ? 'off' : 'on'}`"
+        @change="emit('toggle')"
+      />
     </div>
 
-    <label v-if="light.SupportsDimming" class="ctl small-ctl">
-      <span>Brightness <b>{{ Math.round(light.Brightness) }}%</b></span>
-      <input
-        type="range"
-        min="1"
-        max="100"
-        step="1"
-        :value="Math.round(light.Brightness)"
-        :disabled="disabled"
-        :style="{ '--fill': pct(light.Brightness, 1, 100) + '%' }"
-        @change="emit('patch', { HasBrightness: true, Brightness: Number(($event.target as HTMLInputElement).value) })"
-      />
-    </label>
+    <RangeControl
+      v-if="light.SupportsDimming"
+      label="Brightness"
+      :value="Math.round(light.Brightness)"
+      :min="1"
+      :max="100"
+      unit="%"
+      :disabled="disabled"
+      @change="emit('patch', { HasBrightness: true, Brightness: $event })"
+    />
 
-    <label v-if="light.SupportsTemp && light.HasTemp && light.Mirek > 0" class="ctl small-ctl">
-      <span>Temperature <b>{{ kelvin(light.Mirek) }}K</b></span>
-      <input
-        class="temp-range"
-        type="range"
-        :min="range.minK"
-        :max="range.maxK"
-        step="1"
-        :value="clampedKelvin(light.Mirek, range.minK, range.maxK)"
-        :disabled="disabled"
-        @change="emit('patch', { HasMirek: true, Mirek: toMirek(Number(($event.target as HTMLInputElement).value)) })"
-      />
-    </label>
+    <RangeControl
+      v-if="light.SupportsTemp && light.HasTemp && light.Mirek > 0"
+      label="Temperature"
+      :value="clampedKelvin(light.Mirek, range.minK, range.maxK)"
+      :min="range.minK"
+      :max="range.maxK"
+      unit="K"
+      temperature
+      :disabled="disabled"
+      @change="emit('patch', { HasMirek: true, Mirek: toMirek($event) })"
+    />
 
-    <div v-if="light.SupportsColor" class="ctl small-ctl color-control">
+    <div v-if="light.SupportsColor" class="color-control">
       <span>Colour</span>
       <input
         type="color"
         :value="light.ColorHex || '#A6F0FF'"
         :aria-label="`Colour for ${light.Name}`"
+        :title="`Colour for ${light.Name}`"
         :disabled="disabled"
         @change="patchRGB(($event.target as HTMLInputElement).value)"
       />
@@ -79,28 +81,40 @@ const patchRGB = (hex: string) => {
 <style scoped>
 .light-card {
   min-width: 0;
-  padding: 0.85rem 0.95rem;
+  padding: 0.78rem 0.9rem 0.85rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
   animation: wisp-enter 0.35s ease both;
-  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .light-card:hover {
-  border-color: var(--accent-border);
+  border-color: var(--border-strong);
   background: var(--panel-strong);
-  transform: translateY(-1px);
+}
+
+.light-card.is-on {
+  border-color: rgba(95, 210, 251, 0.24);
+  background: linear-gradient(180deg, rgba(95, 210, 251, 0.06), rgba(255, 255, 255, 0.025));
+}
+
+.light-card.is-on:hover {
+  border-color: var(--accent-border);
 }
 
 .light-card.is-off {
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.light-card.is-off:hover {
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .light-head {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.55rem;
   min-width: 0;
 }
 
@@ -108,149 +122,37 @@ const patchRGB = (hex: string) => {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  font-size: 0.88rem;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ctl {
-  display: block;
-  margin: 0.75rem 0 0;
+.light-card.is-off .lname {
+  color: #c7d6dd;
 }
 
-.ctl span {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.45rem;
+.light-state {
+  flex: none;
+  min-width: 1.75em;
   color: var(--muted);
-  font-size: 0.82rem;
-}
-
-.ctl b {
-  color: var(--text);
+  font-size: 0.74rem;
   font-weight: 600;
+  text-align: right;
 }
 
-input[type='range'] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 6px;
-  margin: 0;
-  border-radius: 999px;
-  cursor: pointer;
-  background: linear-gradient(90deg, var(--accent) var(--fill, 50%), rgba(255, 255, 255, 0.14) var(--fill, 50%));
-}
-
-input[type='range']::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
-  background: #eafeff;
-  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
-  transition: transform 0.15s ease;
-}
-
-input[type='range']::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
-}
-
-input[type='range']::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
-  background: #eafeff;
-  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
-}
-
-input[type='range']::-moz-range-track {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-input[type='range']::-moz-range-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-input[type='range']:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.temp-range {
-  background: linear-gradient(90deg, #ff9e4a, #fff6e8 52%, #9ccfff) !important;
+.light-state.on {
+  color: var(--accent-bright);
 }
 
 .color-control {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.color-control span {
-  margin: 0;
-}
-
-input[type='color'] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 2px solid var(--border-strong);
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-  transition: transform 0.15s ease, border-color 0.15s ease;
-}
-
-input[type='color']:hover:not(:disabled) {
-  border-color: var(--accent);
-  transform: scale(1.08);
-}
-
-input[type='color']:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-input[type='color']::-webkit-color-swatch-wrapper {
-  padding: 2px;
-}
-
-input[type='color']::-webkit-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-
-input[type='color']::-moz-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-
-button.mini {
-  padding: 0.22rem 0.7rem;
-  font-size: 0.78rem;
-}
-
-.dot {
-  width: 9px;
-  height: 9px;
-  flex: none;
-  border-radius: 50%;
-  background: #777b86;
-}
-
-.dot.on {
-  background: var(--accent);
-  box-shadow: 0 0 9px rgba(95, 210, 251, 0.72);
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  color: var(--muted);
+  font-size: 0.83rem;
 }
 
 @keyframes wisp-enter {

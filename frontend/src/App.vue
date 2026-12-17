@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   WispService,
   type ActionResultDTO,
@@ -13,7 +13,9 @@ import {
 } from '../bindings/wisp'
 import WispMark from './components/WispMark.vue'
 import LightCard from './components/LightCard.vue'
-import { clampedKelvin, emptyPatch, hexToRgb, kelvin, kelvinRange, pct, toMirek } from './hue'
+import RangeControl from './components/RangeControl.vue'
+import ToggleSwitch from './components/ToggleSwitch.vue'
+import { clampedKelvin, emptyPatch, hexToRgb, kelvinRange, toMirek } from './hue'
 
 const state = ref<StateDTO | null>(null)
 const bridges = ref<DiscoveredDTO[]>([])
@@ -24,6 +26,7 @@ const pairing = ref(false)
 const forgetting = ref(false)
 const initialising = ref(false)
 const confirmForget = ref(false)
+const confirmPanel = ref<HTMLElement | null>(null)
 const setupStatus = ref('')
 const error = ref('')
 const selectedId = ref('')
@@ -208,16 +211,18 @@ async function forget() {
   }
 }
 
-async function toggleStartup(event: Event) {
-  const input = event.target as HTMLInputElement
-  const on = input.checked
-  // Track the DOM state so a failed save can visibly snap back.
+async function openForgetConfirm() {
+  confirmForget.value = true
+  await nextTick()
+  confirmPanel.value?.scrollIntoView({ block: 'nearest' })
+}
+
+async function setStartup(on: boolean) {
   startupOn.value = on
   await act(() => WispService.SetStartupEnabled(on))
   try {
     const actual = await WispService.StartupEnabled()
     startupOn.value = actual
-    input.checked = actual
   } catch (reason) {
     error.value = errorMessage(reason, 'Could not read the start-on-login setting.')
   }
@@ -234,28 +239,24 @@ function applyUpdateStatus(status: UpdateStatusDTO) {
   else updateMessage.value = ''
 }
 
-async function changeUpdateChannel(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const channel = select.value
+async function changeUpdateChannel(channel: string) {
+  if (channel === updateChannel.value || updating.value || updateReady.value) return
   const previous = updateChannel.value
   updateChannel.value = channel
   updating.value = true
-  const fail = (message: string) => {
-    updateChannel.value = previous
-    select.value = previous
-    updateMessage.value = message
-  }
   try {
     const result = await WispService.SetUpdateChannel(channel)
     if (!result.Success) {
-      fail(result.Error || 'Could not change the update channel.')
+      updateChannel.value = previous
+      updateMessage.value = result.Error || 'Could not change the update channel.'
       return
     }
     updateAvailable.value = ''
     updateReady.value = false
     updateMessage.value = ''
   } catch (reason) {
-    fail(errorMessage(reason, 'Could not change the update channel.'))
+    updateChannel.value = previous
+    updateMessage.value = errorMessage(reason, 'Could not change the update channel.')
   } finally {
     updating.value = false
   }
@@ -360,7 +361,7 @@ onBeforeUnmount(() => {
   <main class="app" :aria-busy="initialising || pending > 0">
     <header class="head">
       <WispMark class="mark" />
-      <div>
+      <div class="brand">
         <h1>Wisp</h1>
         <p class="tag">Philips Hue tray control</p>
       </div>
@@ -374,7 +375,7 @@ onBeforeUnmount(() => {
     <section v-else-if="!state" class="panel startup-error" role="alert">
       <h2>Couldn’t start Wisp</h2>
       <p class="dim">{{ error || 'The Bridge state could not be loaded.' }}</p>
-      <button class="primary" @click="initialise">Try again</button>
+      <button type="button" class="primary" @click="initialise">Try again</button>
     </section>
 
     <section v-else-if="!state.Paired" class="panel setup-panel">
@@ -386,148 +387,187 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <button class="primary" :disabled="setupBusy" @click="discover">
+      <p v-if="error" class="callout error" role="alert">{{ error }}</p>
+      <button type="button" class="primary" :disabled="setupBusy" @click="discover">
         {{ discovering ? 'Discovering…' : 'Discover bridges' }}
       </button>
       <p v-if="setupStatus" class="setup-status" role="status">{{ setupStatus }}</p>
 
       <ul v-if="bridges.length" class="bridges">
         <li v-for="bridge in bridges" :key="bridge.BridgeID || bridge.IP">
-          <div>
+          <div class="bridge-info">
             <b>{{ bridge.Name }}</b>
             <span class="dim">{{ bridge.IP || bridge.Host }} · {{ bridge.ModelID }}</span>
           </div>
-          <button :disabled="setupBusy" @click="pair(bridge)">Pair</button>
+          <button type="button" :disabled="setupBusy" @click="pair(bridge)">Pair</button>
         </li>
       </ul>
     </section>
 
     <section v-else class="layout">
-      <aside class="rail">
-        <div class="bridge-line">
-          <h2>{{ state.Bridge?.ProductName || 'Hue Bridge' }}</h2>
-          <span class="dim small host">{{ state.Bridge?.Host }}</span>
-          <span class="status" :class="{ off: !state.Connected }" role="status">
-            <span class="status-dot" aria-hidden="true"></span>{{ connectionLabel }}
-          </span>
-        </div>
-
-        <p v-if="state.Error" class="error small connection-error">
-          Wisp will keep trying to reconnect. {{ state.Error }}
-        </p>
-        <p v-if="error" class="error small" role="alert">{{ error }}</p>
-
-        <nav v-if="sortedRooms.length" class="rooms" aria-label="Rooms">
-          <button
-            v-for="room in sortedRooms"
-            :key="room.ID"
-            class="room-btn"
-            :class="{ active: selectedRoom && room.ID === selectedRoom.ID }"
-            @click="selectedId = room.ID"
-          >
-            <span class="dot" :class="{ on: room.On }" aria-hidden="true"></span>
-            <span class="room-name">{{ room.Name }}</span>
-            <span class="room-state">{{ room.On ? 'on' : 'off' }}</span>
-            <span v-if="room.IsFavourite" aria-hidden="true">★</span>
-            <span v-if="room.IsDefault" class="chip">default</span>
-          </button>
-        </nav>
-        <p v-else-if="state.WaitingForKey" class="dim small">Waiting for the saved Bridge key…</p>
-        <p v-else class="dim small">No rooms found on this Bridge.</p>
-
-        <div class="rail-actions">
-          <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(true))">All on</button>
-          <button class="ghost" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(false))">All off</button>
-          <button class="ghost danger" :disabled="forgetting || pending > 0" @click="confirmForget = true">Forget bridge</button>
-        </div>
-
-        <div v-if="confirmForget" class="confirm" role="alertdialog" aria-labelledby="forget-title">
-          <p id="forget-title">Forget this Bridge? Its pairing and room preferences will be removed.</p>
-          <div class="row-btns">
-            <button class="danger-solid" :disabled="forgetting || pending > 0" @click="forget">
-              {{ forgetting ? 'Forgetting…' : 'Forget bridge' }}
-            </button>
-            <button class="ghost" :disabled="forgetting" @click="confirmForget = false">Cancel</button>
+      <div class="sidebar">
+        <aside class="rail">
+          <div class="bridge-line">
+            <h2>{{ state.Bridge?.ProductName || 'Hue Bridge' }}</h2>
+            <span class="dim small host">{{ state.Bridge?.Host }}</span>
+            <span class="status" :class="{ off: !state.Connected }" role="status">
+              <span class="status-dot" aria-hidden="true"></span>{{ connectionLabel }}
+            </span>
           </div>
-        </div>
 
-        <div class="prefs">
+          <p v-if="state.Error && !state.WaitingForKey" class="error small callout connection-error">
+            Wisp will keep trying to reconnect. {{ state.Error }}
+          </p>
+          <p v-if="error" class="error small callout" role="alert">{{ error }}</p>
+
+          <nav v-if="sortedRooms.length" class="rooms" aria-label="Rooms">
+            <button
+              v-for="room in sortedRooms"
+              :key="room.ID"
+              type="button"
+              class="room-btn"
+              :class="{ active: selectedRoom && room.ID === selectedRoom.ID }"
+              :aria-pressed="selectedRoom?.ID === room.ID"
+              @click="selectedId = room.ID"
+            >
+              <span class="dot" :class="{ on: room.On }" aria-hidden="true"></span>
+              <span class="room-name">{{ room.Name }}</span>
+              <span class="room-state" :class="{ on: room.On }">{{ room.On ? 'On' : 'Off' }}</span>
+              <span v-if="room.IsFavourite" class="room-star" aria-hidden="true">★</span>
+              <span v-if="room.IsDefault" class="chip">Default</span>
+            </button>
+          </nav>
+          <p v-else-if="state.WaitingForKey" class="dim small">Waiting for the saved Bridge key…</p>
+          <p v-else-if="!state.Connected" class="dim small">Waiting for the Bridge to respond…</p>
+          <p v-else class="dim small">No rooms found on this Bridge.</p>
+
+          <div class="bridge-actions">
+            <div class="segmented" role="group" aria-label="All lights">
+              <button type="button" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(true))">All on</button>
+              <button type="button" :disabled="controlsDisabled" @click="act(() => WispService.SetAll(false))">All off</button>
+            </div>
+          </div>
+        </aside>
+
+        <section class="prefs" aria-label="Preferences">
           <h3>Preferences</h3>
-          <label class="check">
-            <input type="checkbox" :checked="startupOn" :disabled="pending > 0" @change="toggleStartup" />
-            Start on login
-          </label>
-          <p v-if="appVersion" class="dim small">Wisp {{ appVersion }}</p>
+          <div class="pref-row">
+            <span>Start on login</span>
+            <ToggleSwitch :checked="startupOn" :disabled="pending > 0" label="Start on login" @change="setStartup" />
+          </div>
 
           <div class="update">
-            <label class="check">
+            <div class="pref-row update-channel">
               <span>Update channel</span>
-              <select :value="updateChannel" :disabled="updating || updateReady" @change="changeUpdateChannel">
-                <option value="stable">Stable</option>
-                <option value="unstable">Unstable</option>
-              </select>
-            </label>
-            <p v-if="updateMessage" class="dim small">{{ updateMessage }}</p>
+              <div class="segmented small" role="group" aria-label="Update channel">
+                <button
+                  type="button"
+                  :class="{ active: updateChannel === 'stable' }"
+                  :aria-pressed="updateChannel === 'stable'"
+                  :disabled="updating || updateReady"
+                  @click="changeUpdateChannel('stable')"
+                >Stable</button>
+                <button
+                  type="button"
+                  :class="{ active: updateChannel === 'unstable' }"
+                  :aria-pressed="updateChannel === 'unstable'"
+                  :disabled="updating || updateReady"
+                  @click="changeUpdateChannel('unstable')"
+                >Unstable</button>
+              </div>
+            </div>
+            <p v-if="updateMessage" class="dim small update-message" role="status">{{ updateMessage }}</p>
             <div class="row-btns">
-              <button class="ghost" :disabled="updating" @click="checkForUpdate(false)">Check for updates</button>
-              <button v-if="updateAvailable" class="primary" :disabled="updating" @click="installUpdate">
+              <button type="button" class="ghost" :disabled="updating" @click="checkForUpdate(false)">Check for updates</button>
+              <button v-if="updateAvailable" type="button" class="primary" :disabled="updating" @click="installUpdate">
                 Update to {{ updateAvailable }}
               </button>
-              <button v-if="updateReady" class="primary" :disabled="updating" @click="restartForUpdate">
+              <button v-if="updateReady" type="button" class="primary" :disabled="updating" @click="restartForUpdate">
                 Finish update
               </button>
             </div>
           </div>
 
-          <p v-if="logPath" class="dim small logline" tabindex="0">{{ logPath }}</p>
-        </div>
-      </aside>
+          <p v-if="logPath" class="logline" tabindex="0" :title="logPath">{{ logPath }}</p>
+
+          <div class="prefs-foot">
+            <span v-if="appVersion" class="dim small">Wisp {{ appVersion }}</span>
+            <button type="button" class="forget-link" :disabled="forgetting || pending > 0" @click="openForgetConfirm">Forget bridge</button>
+          </div>
+
+          <div v-if="confirmForget" ref="confirmPanel" class="confirm" role="alertdialog" aria-labelledby="forget-title">
+            <p id="forget-title">Forget this Bridge? Its pairing and room preferences will be removed.</p>
+            <div class="row-btns">
+              <button type="button" class="danger-solid" :disabled="forgetting || pending > 0" @click="forget">
+                {{ forgetting ? 'Forgetting…' : 'Forget bridge' }}
+              </button>
+              <button type="button" class="ghost" :disabled="forgetting" @click="confirmForget = false">Cancel</button>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <div class="pane">
         <template v-if="selectedRoom">
           <div class="pane-head">
             <h2>{{ selectedRoom.Name }}</h2>
-            <button class="primary" :disabled="controlsDisabled" @click="toggleSelectedRoom">
-              Turn {{ selectedRoom.On ? 'off' : 'on' }}
-            </button>
+            <div class="room-toggle">
+              <span class="state-label" :class="{ on: selectedRoom.On }">{{ selectedRoom.On ? 'On' : 'Off' }}</span>
+              <ToggleSwitch
+                :checked="selectedRoom.On"
+                :disabled="controlsDisabled"
+                :label="`Turn ${selectedRoom.Name} ${selectedRoom.On ? 'off' : 'on'}`"
+                @change="toggleSelectedRoom"
+              />
+            </div>
           </div>
-          <div class="row-btns">
-            <button class="ghost" :disabled="pending > 0" @click="toggleSelectedFavourite">
-              {{ selectedRoom.IsFavourite ? '★ Favourite' : '☆ Favourite' }}
+
+          <div class="pane-actions">
+            <button
+              type="button"
+              class="toggle-chip"
+              :class="{ active: selectedRoom.IsFavourite }"
+              :aria-pressed="selectedRoom.IsFavourite"
+              :disabled="pending > 0"
+              @click="toggleSelectedFavourite"
+            >
+              <span aria-hidden="true">{{ selectedRoom.IsFavourite ? '★' : '☆' }}</span> Favourite
             </button>
-            <button class="ghost" :disabled="selectedRoom.IsDefault || pending > 0" @click="setSelectedDefault">
+            <button
+              type="button"
+              class="toggle-chip"
+              :class="{ active: selectedRoom.IsDefault }"
+              :aria-pressed="selectedRoom.IsDefault"
+              :disabled="selectedRoom.IsDefault || pending > 0"
+              @click="setSelectedDefault"
+            >
+              <span v-if="selectedRoom.IsDefault" aria-hidden="true">✓</span>
               {{ selectedRoom.IsDefault ? 'Default room' : 'Set as default' }}
             </button>
           </div>
 
-          <label v-if="selectedRoom.SupportsDimming" class="ctl">
-            <span>Brightness <b>{{ Math.round(selectedRoom.Brightness) }}%</b></span>
-            <input
-              type="range"
-              min="1"
-              max="100"
-              step="1"
-              :value="Math.round(selectedRoom.Brightness)"
-              :disabled="controlsDisabled"
-              :style="{ '--fill': pct(selectedRoom.Brightness, 1, 100) + '%' }"
-              @change="patchRoom({ HasBrightness: true, Brightness: Number(($event.target as HTMLInputElement).value) })"
-            />
-          </label>
+          <RangeControl
+            v-if="selectedRoom.SupportsDimming"
+            label="Brightness"
+            :value="Math.round(selectedRoom.Brightness)"
+            :min="1"
+            :max="100"
+            unit="%"
+            :disabled="controlsDisabled"
+            @change="patchRoom({ HasBrightness: true, Brightness: $event })"
+          />
 
-          <label v-if="selectedRoom.SupportsTemp && selectedRoom.HasTemp" class="ctl">
-            <span>Colour temperature <b>{{ kelvin(selectedRoom.Mirek) }}K</b></span>
-            <input
-              class="temp-range"
-              type="range"
-              :min="roomKelvinRange.minK"
-              :max="roomKelvinRange.maxK"
-              step="1"
-              :value="clampedKelvin(selectedRoom.Mirek, roomKelvinRange.minK, roomKelvinRange.maxK)"
-              :disabled="controlsDisabled"
-              @change="patchRoom({ HasMirek: true, Mirek: toMirek(Number(($event.target as HTMLInputElement).value)) })"
-            />
-          </label>
+          <RangeControl
+            v-if="selectedRoom.SupportsTemp && selectedRoom.HasTemp && selectedRoom.Mirek > 0"
+            label="Colour temperature"
+            :value="clampedKelvin(selectedRoom.Mirek, roomKelvinRange.minK, roomKelvinRange.maxK)"
+            :min="roomKelvinRange.minK"
+            :max="roomKelvinRange.maxK"
+            unit="K"
+            temperature
+            :disabled="controlsDisabled"
+            @change="patchRoom({ HasMirek: true, Mirek: toMirek($event) })"
+          />
 
           <div v-if="selectedRoom.SupportsColor" class="ctl">
             <span>Colour</span>
@@ -535,6 +575,7 @@ onBeforeUnmount(() => {
               <button
                 v-for="preset in presets"
                 :key="preset.Hex"
+                type="button"
                 class="swatch"
                 :class="{ selected: swatchSelected(preset.Hex) }"
                 :style="{ background: preset.Hex }"
@@ -547,7 +588,8 @@ onBeforeUnmount(() => {
               <input
                 type="color"
                 :value="selectedRoom.ColorHex || '#A6F0FF'"
-                aria-label="Room colour"
+                :aria-label="`Custom colour for ${selectedRoom.Name}`"
+                title="Custom colour"
                 :disabled="controlsDisabled"
                 @change="patchRoomRGB(($event.target as HTMLInputElement).value)"
               />
@@ -571,6 +613,10 @@ onBeforeUnmount(() => {
         <section v-else-if="state.WaitingForKey" class="empty-state">
           <h2>Waiting for the Bridge key</h2>
           <p class="dim">{{ state.Error || 'Wisp will connect when the desktop keychain is ready.' }}</p>
+        </section>
+        <section v-else-if="!state.Connected" class="empty-state">
+          <h2>Connecting to your Bridge</h2>
+          <p class="dim">Wisp will show your rooms and lights as soon as {{ state.Bridge?.Host || 'the Bridge' }} responds.</p>
         </section>
         <section v-else class="empty-state">
           <h2>No rooms found</h2>
@@ -600,14 +646,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   width: 100%;
+  max-width: 1320px;
   height: 100vh;
   height: 100dvh;
   min-height: 0;
+  margin: 0 auto;
   overflow: hidden;
-  padding: clamp(1rem, 3vh, 1.6rem) clamp(1rem, 3vw, 2.25rem);
-  background:
-    radial-gradient(560px 360px at 18% 0%, rgba(95, 210, 251, 0.10), transparent 70%),
-    var(--ink);
+  padding: clamp(0.9rem, 2.2vh, 1.35rem) clamp(0.9rem, 2.5vw, 2rem);
   color: var(--text);
 }
 
@@ -615,14 +660,18 @@ onBeforeUnmount(() => {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 0.9rem;
+  gap: 0.75rem;
   min-width: 0;
-  margin-bottom: 1.2rem;
+  margin-bottom: clamp(0.75rem, 2vh, 1.1rem);
+}
+
+.brand {
+  min-width: 0;
 }
 
 .mark {
-  width: 48px;
-  height: 48px;
+  width: 42px;
+  height: 42px;
   flex: none;
   filter: drop-shadow(0 0 16px rgba(95, 210, 251, 0.42));
   animation: orb-breathe 4.5s ease-in-out infinite;
@@ -630,46 +679,64 @@ onBeforeUnmount(() => {
 
 h1 {
   margin: 0;
-  font-size: 1.8rem;
+  font-size: 1.55rem;
   line-height: 1.1;
   letter-spacing: -0.03em;
 }
 
 h2 {
-  margin: 0 0 0.45rem;
+  margin: 0 0 0.4rem;
   font-size: 1.25rem;
   line-height: 1.25;
 }
 
 h3 {
-  margin: 1.4rem 0 0.5rem;
-  font-size: 0.78rem;
+  margin: 1.05rem 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--muted);
 }
 
 .tag {
-  margin: 0.2rem 0 0;
+  margin: 0.18rem 0 0;
+  overflow: hidden;
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.84rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dim {
   color: var(--muted);
-  font-size: 0.92rem;
-  line-height: 1.55;
+  font-size: 0.88rem;
+  line-height: 1.5;
 }
 
 .small {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
 }
 
 .error {
   color: var(--danger);
-  font-size: 0.86rem;
-  line-height: 1.5;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.callout {
+  margin: 0.45rem 0 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  line-height: 1.45;
+}
+
+.callout.error {
+  border-color: rgba(255, 157, 138, 0.25);
+  background: rgba(255, 157, 138, 0.07);
+  color: #f4c4bb;
 }
 
 .loading {
@@ -692,103 +759,44 @@ h3 {
 .panel {
   width: 100%;
   min-height: 0;
-  max-width: 38rem;
+  max-width: 36rem;
+  max-height: 100%;
   margin: auto;
   overflow-y: auto;
-  padding: clamp(1.1rem, 3vw, 1.8rem);
+  padding: clamp(1.1rem, 3vw, 1.75rem);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--panel);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.24);
   animation: wisp-enter 0.35s ease both;
+  scrollbar-gutter: stable;
 }
 
 .setup-copy {
-  margin-bottom: 1.2rem;
+  margin-bottom: 1.05rem;
+}
+
+.setup-copy h2 {
+  margin-bottom: 0.4rem;
 }
 
 .setup-copy p {
   margin: 0;
 }
 
-.setup-panel > .error {
-  margin: 0 0 0.9rem;
+.setup-panel .callout.error {
+  margin: 0 0 0.85rem;
 }
 
 .setup-status {
-  margin: 0.9rem 0 0;
+  margin: 0.85rem 0 0;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.85rem;
   line-height: 1.5;
 }
 
 .startup-error .primary {
   margin-top: 1rem;
-}
-
-button {
-  padding: 0.46rem 0.95rem;
-  border: 1px solid var(--accent-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--accent-bright);
-  font-size: 0.88rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
-}
-
-button:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-button:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-button:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-
-button.primary {
-  border-color: transparent;
-  background: linear-gradient(135deg, #a6f0ff, #2f9bee);
-  color: #06212e;
-  box-shadow: 0 8px 24px rgba(47, 155, 238, 0.2);
-}
-
-button.primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #c4f7ff, #5fd2fb);
-}
-
-button.ghost {
-  border-color: var(--border-strong);
-  color: #c3d5de;
-  background: transparent;
-  font-size: 0.8rem;
-  font-weight: 500;
-}
-
-button.ghost:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.3);
-  background: rgba(255, 255, 255, 0.05);
-}
-
-button.danger {
-  border-color: rgba(255, 157, 138, 0.3);
-  color: var(--danger);
-}
-
-button.danger:hover:not(:disabled),
-button.danger-solid {
-  border-color: var(--danger);
-  background: rgba(255, 157, 138, 0.12);
-}
-
-button.danger-solid {
-  color: #ffe1dc;
 }
 
 .bridges,
@@ -802,63 +810,94 @@ button.danger-solid {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
   margin-top: 0.55rem;
-  padding: 0.8rem 0.9rem;
+  padding: 0.78rem 0.9rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.025);
 }
 
+.bridge-info {
+  min-width: 0;
+}
+
+.bridges li b {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .bridges li span {
   display: block;
-  margin-top: 0.2rem;
+  margin-top: 0.18rem;
 }
 
 .layout {
   display: flex;
   flex: 1;
-  gap: clamp(1rem, 2.5vw, 1.8rem);
+  gap: clamp(0.85rem, 2.2vw, 1.6rem);
   width: 100%;
   min-height: 0;
   overflow: hidden;
   animation: wisp-enter 0.35s ease both;
 }
 
-.rail {
+.sidebar {
   display: flex;
-  flex: 0 1 250px;
+  flex: 0 1 256px;
   flex-direction: column;
-  gap: 0.4rem;
-  min-width: 190px;
-  max-width: 290px;
+  min-width: 212px;
+  max-width: 296px;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 0.25rem;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  padding-right: 0.2rem;
+  scrollbar-gutter: stable;
+}
+
+.rail,
+.prefs {
+  flex: none;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
 }
 
 .bridge-line {
-  margin-bottom: 0.45rem;
+  margin-bottom: 0.35rem;
+}
+
+.bridge-line h2 {
+  margin: 0 0 0.15rem;
+  overflow-wrap: anywhere;
+  font-size: 1.02rem;
+  line-height: 1.3;
 }
 
 .host {
   display: block;
+  margin: 0;
   overflow-wrap: anywhere;
+  font-size: 0.78rem;
+  line-height: 1.4;
 }
 
 .status {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  margin-top: 0.5rem;
-  padding: 0.2rem 0.6rem;
+  margin-top: 0.55rem;
+  padding: 0.18rem 0.6rem;
   border: 1px solid rgba(140, 224, 176, 0.35);
   border-radius: 999px;
   background: rgba(140, 224, 176, 0.07);
   color: #baf0d1;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 600;
 }
 
 .status.off {
@@ -880,14 +919,10 @@ button.danger-solid {
   box-shadow: 0 0 8px rgba(255, 179, 71, 0.7);
 }
 
-.connection-error {
-  margin: 0.25rem 0;
-}
-
 .rooms {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.22rem;
 }
 
 .room-btn {
@@ -896,19 +931,25 @@ button.danger-solid {
   gap: 0.5rem;
   width: 100%;
   min-width: 0;
-  padding: 0.55rem 0.7rem;
+  padding: 0.5rem 0.65rem;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
-  font-size: 0.88rem;
+  font-size: 0.86rem;
   font-weight: 500;
   text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .room-btn:hover:not(:disabled) {
   border-color: var(--border);
   background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.room-btn:active:not(:disabled) {
+  transform: none;
 }
 
 .room-btn.active {
@@ -926,108 +967,193 @@ button.danger-solid {
 }
 
 .room-state {
+  flex: none;
   color: var(--muted);
   font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.room-state.on {
+  color: var(--accent-bright);
+}
+
+.room-star {
+  flex: none;
+  color: #ffd166;
+  font-size: 0.76rem;
+  line-height: 1;
 }
 
 .chip {
-  padding: 0.08rem 0.4rem;
+  flex: none;
+  padding: 0.04rem 0.38rem;
   border: 1px solid var(--accent-border);
   border-radius: 999px;
   color: var(--accent-bright);
-  font-size: 0.64rem;
+  font-size: 0.63rem;
+  line-height: 1.35;
 }
 
-.dot {
-  width: 9px;
-  height: 9px;
-  flex: none;
-  border-radius: 50%;
-  background: #777b86;
+.bridge-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
 }
 
-.dot.on {
-  background: var(--accent);
-  box-shadow: 0 0 9px rgba(95, 210, 251, 0.72);
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
 }
 
-.rail-actions,
+.segmented button {
+  height: 28px;
+  padding: 0 0.68rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: none;
+}
+
+.segmented button:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.segmented button.active {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.segmented button.active:hover:not(:disabled) {
+  background: rgba(95, 210, 251, 0.18);
+  color: var(--accent-bright);
+}
+
+.segmented.small button {
+  height: 25px;
+  padding: 0 0.58rem;
+  font-size: 0.72rem;
+}
+
+.prefs {
+  margin-top: 0.75rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--border);
+}
+
+.prefs h3 {
+  margin: 0 0 0.45rem;
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+  color: var(--muted-strong);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.pref-row > span {
+  min-width: 0;
+}
+
+.update {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.update-channel {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+}
+
+.update-message {
+  margin: 0;
+  line-height: 1.4;
+}
+
 .row-btns {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
 }
 
-.rail-actions {
-  margin-top: 0.8rem;
+.logline {
+  margin: 0.55rem 0 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  cursor: text;
+  user-select: text;
+}
+
+.prefs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.forget-link {
+  margin-left: auto;
+  padding: 0.1rem 0.05rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 157, 138, 0.85);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.forget-link:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger);
+  text-decoration: underline;
+}
+
+.forget-link:active:not(:disabled) {
+  transform: none;
 }
 
 .confirm {
-  margin-top: 0.65rem;
-  padding: 0.75rem;
+  margin-top: 0.55rem;
+  padding: 0.62rem 0.72rem;
   border: 1px solid rgba(255, 157, 138, 0.28);
   border-radius: var(--radius-sm);
   background: rgba(255, 157, 138, 0.06);
 }
 
 .confirm p {
-  margin: 0 0 0.65rem;
+  margin: 0 0 0.5rem;
   color: #f0c7c0;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   line-height: 1.45;
-}
-
-.prefs {
-  margin-top: 1.2rem;
-  padding-top: 0.9rem;
-  border-top: 1px solid var(--border);
-}
-
-.update {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  margin-top: 0.6rem;
-}
-
-.update select {
-  margin-left: auto;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--panel);
-  color: var(--text);
-  font: inherit;
-  font-size: 0.8rem;
-}
-
-.update select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.check {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: #c3d5de;
-  font-size: 0.86rem;
-  cursor: pointer;
-}
-
-.check input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.logline {
-  margin-bottom: 0;
-  overflow-wrap: anywhere;
-  line-height: 1.45;
-  user-select: text;
-  cursor: text;
 }
 
 .pane {
@@ -1035,9 +1161,8 @@ button.danger-solid {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 0.6rem;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  padding-right: 0.2rem;
+  scrollbar-gutter: stable;
 }
 
 .pane-head {
@@ -1045,87 +1170,91 @@ button.danger-solid {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.5rem 0.75rem;
+  gap: 0.45rem 0.85rem;
+  margin-bottom: 0.5rem;
 }
 
-.pane > .row-btns {
-  margin: 0.65rem 0 1rem;
+.pane-head h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 1.35rem;
+  line-height: 1.25;
+}
+
+.room-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.state-label {
+  min-width: 1.75em;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: right;
+}
+
+.state-label.on {
+  color: var(--accent-bright);
+}
+
+.pane-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.15rem;
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.72rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-strong);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.toggle-chip:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+
+.toggle-chip.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+}
+
+.toggle-chip.active:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: rgba(95, 210, 251, 0.16);
+  color: var(--accent-bright);
+}
+
+.toggle-chip.active:disabled {
+  opacity: 1;
+  color: var(--accent-bright);
+  cursor: default;
 }
 
 .ctl {
   display: block;
-  margin: 1rem 0;
+  margin: 1rem 0 0.1rem;
 }
 
 .ctl > span {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.5rem;
+  display: block;
+  margin-bottom: 0.45rem;
   color: var(--muted);
-  font-size: 0.86rem;
-}
-
-.ctl b {
-  color: var(--text);
-  font-weight: 600;
-}
-
-input[type='range'] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 6px;
-  margin: 0;
-  border-radius: 999px;
-  cursor: pointer;
-  background: linear-gradient(90deg, var(--accent) var(--fill, 50%), rgba(255, 255, 255, 0.14) var(--fill, 50%));
-}
-
-input[type='range']::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
-  background: #eafeff;
-  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
-  transition: transform 0.15s ease;
-}
-
-input[type='range']::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
-}
-
-input[type='range']::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
-  background: #eafeff;
-  box-shadow: 0 0 10px rgba(95, 210, 251, 0.5);
-}
-
-input[type='range']::-moz-range-track {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-input[type='range']::-moz-range-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-input[type='range']:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.temp-range {
-  background: linear-gradient(90deg, #ff9e4a, #fff6e8 52%, #9ccfff) !important;
+  font-size: 0.83rem;
 }
 
 .swatches {
@@ -1142,6 +1271,7 @@ input[type='range']:disabled {
   border: 2px solid var(--border-strong);
   border-radius: 50%;
   box-shadow: inset 0 0 0 2px rgba(10, 12, 18, 0.45);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .swatch:hover:not(:disabled) {
@@ -1153,47 +1283,11 @@ input[type='range']:disabled {
   box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px var(--accent);
 }
 
-input[type='color'] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 2px solid var(--border-strong);
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-  transition: transform 0.15s ease, border-color 0.15s ease;
-}
-
-input[type='color']:hover:not(:disabled) {
-  border-color: var(--accent);
-  transform: scale(1.08);
-}
-
-input[type='color']:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-input[type='color']::-webkit-color-swatch-wrapper {
-  padding: 2px;
-}
-
-input[type='color']::-webkit-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-
-input[type='color']::-moz-color-swatch {
-  border: 0;
-  border-radius: 50%;
-}
-
 .lights-grid {
   display: grid;
+  align-items: start;
   gap: 0.7rem;
-  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
 }
 
 .empty-room,
@@ -1202,9 +1296,16 @@ input[type='color']::-moz-color-swatch {
 }
 
 .empty-state {
-  padding: 1.25rem;
+  padding: 1.2rem 1.25rem;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.empty-state h2 {
+  margin: 0 0 0.35rem;
+  color: var(--text);
+  font-size: 1.1rem;
 }
 
 .empty-state p {
@@ -1212,21 +1313,38 @@ input[type='color']::-moz-color-swatch {
 }
 
 .ungrouped {
-  margin-top: 1.5rem;
+  margin-top: 1.35rem;
 }
 
+.sidebar::-webkit-scrollbar,
 .pane::-webkit-scrollbar,
-.rail::-webkit-scrollbar,
-.panel::-webkit-scrollbar {
+.panel::-webkit-scrollbar,
+.layout::-webkit-scrollbar {
   width: 10px;
 }
 
+.sidebar::-webkit-scrollbar-track,
+.pane::-webkit-scrollbar-track,
+.panel::-webkit-scrollbar-track,
+.layout::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar::-webkit-scrollbar-thumb,
 .pane::-webkit-scrollbar-thumb,
-.rail::-webkit-scrollbar-thumb,
-.panel::-webkit-scrollbar-thumb {
+.panel::-webkit-scrollbar-thumb,
+.layout::-webkit-scrollbar-thumb {
   border: 3px solid transparent;
   border-radius: 999px;
   background: var(--border-strong);
+  background-clip: content-box;
+}
+
+.sidebar::-webkit-scrollbar-thumb:hover,
+.pane::-webkit-scrollbar-thumb:hover,
+.panel::-webkit-scrollbar-thumb:hover,
+.layout::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
   background-clip: content-box;
 }
 
@@ -1244,75 +1362,139 @@ input[type='color']::-moz-color-swatch {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 720px) {
   .layout {
     flex-direction: column;
     overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    padding-right: 0;
+    scrollbar-gutter: stable;
+  }
+
+  .sidebar {
+    display: contents;
   }
 
   .rail {
-    flex: 0 0 auto;
-    width: 100%;
-    max-width: none;
-    min-width: 0;
+    order: 1;
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    overflow: visible;
-    padding-right: 0;
+    gap: 0.45rem 0.65rem;
+    width: 100%;
   }
 
-  .rail > p,
-  .bridge-line,
-  .prefs,
-  .confirm {
+  .bridge-line {
     width: 100%;
+    margin-bottom: 0;
+  }
+
+  .rail > p {
+    width: 100%;
+    margin-left: 0;
+    margin-right: 0;
   }
 
   .rooms {
     flex-basis: 100%;
     flex-direction: row;
     flex-wrap: wrap;
+    gap: 0.35rem;
   }
 
   .room-btn {
     width: auto;
     flex: 0 1 auto;
+    padding: 0.42rem 0.65rem;
   }
 
-  .rail-actions {
-    margin-top: 0.2rem;
+  .bridge-actions {
+    width: 100%;
+    margin-top: 0.15rem;
   }
 
   .pane {
+    order: 2;
     flex: 0 0 auto;
-    overflow: visible;
+    width: 100%;
+    min-height: auto;
+    margin-top: 0.75rem;
+    padding-top: 0.8rem;
     padding-right: 0;
+    overflow: visible;
+    border-top: 1px solid var(--border);
+  }
+
+  .prefs {
+    order: 3;
+    width: 100%;
+    margin-top: 0.9rem;
+    padding-top: 0.8rem;
+  }
+
+  .head {
+    gap: 0.65rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .mark {
+    width: 36px;
+    height: 36px;
+  }
+
+  h1 {
+    font-size: 1.38rem;
+  }
+
+  .tag {
+    font-size: 0.79rem;
   }
 }
 
 @media (max-width: 480px) {
-  .app { padding: 0.9rem; }
-  .head { gap: 0.7rem; margin-bottom: 0.8rem; }
-  .mark { width: 40px; height: 40px; }
-  h1 { font-size: 1.45rem; }
-  .tag { font-size: 0.82rem; }
-  .pane-head h2 { font-size: 1.1rem; }
-  .room-btn { padding: 0.42rem 0.6rem; font-size: 0.84rem; }
-  .swatch { width: 28px; height: 28px; }
-  button { padding: 0.4rem 0.8rem; }
+  .app {
+    padding: 0.75rem;
+  }
+
+  .room-btn {
+    padding: 0.4rem 0.58rem;
+    font-size: 0.84rem;
+  }
+
+  .pane-head h2 {
+    font-size: 1.2rem;
+  }
+
+  .swatch {
+    width: 28px;
+    height: 28px;
+  }
+
+  .lights-grid {
+    gap: 0.6rem;
+  }
 }
 
-@media (max-height: 560px) {
-  .head { margin-bottom: 0.6rem; }
-  .mark { width: 36px; height: 36px; }
-  h1 { font-size: 1.35rem; }
-  .prefs { margin-top: 0.7rem; }
-}
+@media (max-height: 540px) {
+  .app {
+    padding-top: 0.7rem;
+    padding-bottom: 0.7rem;
+  }
 
-@media (min-width: 1200px) {
-  .lights-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .head {
+    margin-bottom: 0.55rem;
+  }
+
+  .mark {
+    width: 34px;
+    height: 34px;
+  }
+
+  h1 {
+    font-size: 1.3rem;
+  }
+
+  .tag {
+    font-size: 0.76rem;
+  }
 }
 </style>
