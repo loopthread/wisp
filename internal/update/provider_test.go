@@ -37,32 +37,54 @@ func (r *testRelease) hits(path string) int {
 	return n
 }
 
+func fixtureAssetNames(channel, version string) []string {
+	if channel == "unstable" {
+		return []string{
+			AssetName(version, "unstable", "linux-x86_64"),
+			AssetName(version, "unstable", "windows-amd64"),
+			AssetName(version, "unstable", "macos-arm64"),
+		}
+	}
+	return []string{
+		AssetName(version, "stable", "linux-x86_64"),
+		LinuxAppImageName(version, "linux-x86_64"),
+		AssetName(version, "stable", "linux-arm64"),
+		LinuxAppImageName(version, "linux-arm64"),
+		AssetName(version, "stable", "windows-amd64"),
+		AssetName(version, "stable", "macos-arm64"),
+	}
+}
+
 func newTestProvider(t *testing.T, channel, currentManifestVersion string) (*ManifestProvider, *testRelease) {
 	t.Helper()
-	assetName := fmt.Sprintf("wisp-%s-linux-x86_64.tar.gz", currentManifestVersion)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(testPayload)))
+	names := fixtureAssetNames(channel, currentManifestVersion)
+	var manifestAssets []string
+	for _, name := range names {
+		manifestAssets = append(manifestAssets, fmt.Sprintf(`{"name": %q, "sha256": %q, "size": %d}`, name, digest, len(testPayload)))
+	}
 	state := &testRelease{manifest: fmt.Sprintf(`{
 		"schemaVersion": 1,
 		"app": "wisp",
 		"version": %q,
-		"channel": "stable",
+		"channel": %q,
 		"tag": "v%s",
 		"publishedAt": "2026-01-02T03:04:05Z",
-		"assets": [{
-			"name": %q,
-			"sha256": "%x",
-			"size": %d
-		}]
-	}`, currentManifestVersion, currentManifestVersion, assetName, sha256.Sum256([]byte(testPayload)), len(testPayload))}
+		"assets": [%s]
+	}`, currentManifestVersion, channel, currentManifestVersion, strings.Join(manifestAssets, ","))}
 
 	mux := http.NewServeMux()
 	release := func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
 		state.paths = append(state.paths, r.URL.Path)
 		state.mu.Unlock()
-		fmt.Fprintf(w, `{"tag_name":"v%s","body":"Release notes","assets":[
-			{"name":"manifest.json","size":100,"browser_download_url":"http://%s/download/manifest.json"},
-			{"name":%q,"size":%d,"browser_download_url":"http://%s/download/%s"}
-		]}`, currentManifestVersion, r.Host, assetName, len(testPayload), r.Host, assetName)
+		assets := make([]string, 0, len(names)+1)
+		assets = append(assets, fmt.Sprintf(`{"name":"manifest.json","size":100,"browser_download_url":"http://%s/download/manifest.json"}`, r.Host))
+		for _, name := range names {
+			assets = append(assets, fmt.Sprintf(`{"name": %q, "size": %d, "browser_download_url": "http://%s/download/%s"}`, name, len(testPayload), r.Host, name))
+		}
+		fmt.Fprintf(w, `{"tag_name":"v%s","body":"Release notes","assets":[%s]}`,
+			currentManifestVersion, strings.Join(assets, ","))
 	}
 	mux.HandleFunc("/repos/loopthread/wisp/releases/latest", release)
 	mux.HandleFunc("/repos/loopthread/wisp/releases/tags/unstable", release)
@@ -71,7 +93,7 @@ func newTestProvider(t *testing.T, channel, currentManifestVersion string) (*Man
 		defer state.mu.Unlock()
 		_, _ = w.Write([]byte(state.manifest))
 	})
-	mux.HandleFunc("/download/wisp-0.2.0-linux-x86_64.tar.gz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/download/", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(testPayload))
 	})
 	srv := httptest.NewServer(mux)
@@ -116,6 +138,83 @@ func TestManifestProviderCheckAndDownload(t *testing.T) {
 	}
 	if progress != int64(len(testPayload)) {
 		t.Errorf("progress = %d", progress)
+	}
+}
+
+func TestManifestProviderStableContractAssetNames(t *testing.T) {
+	cases := []struct {
+		platform, arch string
+		appImage       bool
+		want           string
+	}{
+		{"linux", "amd64", false, "wisp-0.2.0-linux-x86_64.tar.gz"},
+		{"linux", "amd64", true, "wisp-0.2.0-linux-x86_64.AppImage"},
+		{"linux", "arm64", false, "wisp-0.2.0-linux-arm64.tar.gz"},
+		{"linux", "arm64", true, "wisp-0.2.0-linux-arm64.AppImage"},
+		{"windows", "amd64", false, "wisp-0.2.0-windows-amd64.exe"},
+		{"darwin", "arm64", false, "wisp-0.2.0-macos-arm64.dmg"},
+	}
+	for _, c := range cases {
+		p, _ := newTestProvider(t, "stable", "0.2.0")
+		p.AppImage = func() bool { return c.appImage }
+		rel, err := p.Check(context.Background(), updater.CheckRequest{
+			CurrentVersion: "0.1.0",
+			Platform:       c.platform,
+			Arch:           c.arch,
+		})
+		if err != nil {
+			t.Fatalf("%s/%s appImage=%v: %v", c.platform, c.arch, c.appImage, err)
+		}
+		if rel == nil || rel.Artifact.Filename != c.want {
+			t.Errorf("%s/%s appImage=%v: artifact = %+v, want %s", c.platform, c.arch, c.appImage, rel, c.want)
+		}
+	}
+}
+
+func TestManifestProviderUnstableKeepsRawArchives(t *testing.T) {
+	cases := []struct {
+		platform, arch, want string
+	}{
+		{"linux", "amd64", "wisp-0.2.0-linux-x86_64.tar.gz"},
+		{"windows", "amd64", "wisp-0.2.0-windows-amd64.tar.gz"},
+		{"darwin", "arm64", "wisp-0.2.0-macos-arm64.tar.gz"},
+	}
+	for _, c := range cases {
+		p, _ := newTestProvider(t, "unstable", "0.2.0")
+		rel, err := p.Check(context.Background(), updater.CheckRequest{
+			CurrentVersion: "0.1.0",
+			Platform:       c.platform,
+			Arch:           c.arch,
+		})
+		if err != nil {
+			t.Fatalf("%s/%s: %v", c.platform, c.arch, err)
+		}
+		if rel == nil || rel.Artifact.Filename != c.want {
+			t.Errorf("%s/%s: artifact = %+v, want %s", c.platform, c.arch, rel, c.want)
+		}
+	}
+
+	p, _ := newTestProvider(t, "unstable", "0.2.0")
+	if _, err := p.Check(context.Background(), updater.CheckRequest{
+		CurrentVersion: "0.1.0",
+		Platform:       "linux",
+		Arch:           "arm64",
+	}); err == nil {
+		t.Fatal("unstable should not offer an unpublished Linux arm64 archive")
+	}
+}
+
+func TestManifestProviderRequiresExactContractAsset(t *testing.T) {
+	p, state := newTestProvider(t, "stable", "0.2.0")
+	// Keep only a non-contract asset (raw Windows archive) in the manifest.
+	state.manifest = `{"schemaVersion":1,"app":"wisp","version":"0.2.0","channel":"stable","assets":[{"name":"wisp-0.2.0-windows-amd64.tar.gz","sha256":"` +
+		fmt.Sprintf("%x", sha256.Sum256([]byte(testPayload))) + `","size":` + fmt.Sprint(len(testPayload)) + `}]}`
+	if _, err := p.Check(context.Background(), updater.CheckRequest{
+		CurrentVersion: "0.1.0",
+		Platform:       "windows",
+		Arch:           "amd64",
+	}); err == nil {
+		t.Fatal("expected a non-contract asset name to be refused")
 	}
 }
 

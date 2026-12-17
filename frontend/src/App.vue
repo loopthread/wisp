@@ -228,7 +228,7 @@ function applyUpdateStatus(status: UpdateStatusDTO) {
   updateReady.value = status.State === 'ready'
   updateAvailable.value = updateReady.value ? '' : (status.Available ? status.Version : '')
   if (status.Error) updateMessage.value = status.Error
-  else if (updateReady.value) updateMessage.value = 'Update installed. Restart to finish.'
+  else if (updateReady.value) updateMessage.value = 'Update downloaded. Finish the update to continue.'
   else if (status.Available) updateMessage.value = `Version ${status.Version} is available.`
   else if (status.State === 'up-to-date') updateMessage.value = 'Wisp is up to date.'
   else updateMessage.value = ''
@@ -287,7 +287,7 @@ async function installUpdate() {
     }
     updateAvailable.value = ''
     updateReady.value = true
-    updateMessage.value = 'Update installed. Restart to finish.'
+    updateMessage.value = 'Update downloaded. Finish the update to continue.'
   } catch (reason) {
     updateMessage.value = errorMessage(reason, 'The update could not be installed.')
   } finally {
@@ -475,7 +475,7 @@ onBeforeUnmount(() => {
                 Update to {{ updateAvailable }}
               </button>
               <button v-if="updateReady" class="primary" :disabled="updating" @click="restartForUpdate">
-                Restart to finish
+                Finish update
               </button>
             </div>
           </div>

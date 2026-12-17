@@ -1,9 +1,11 @@
 name: Build Wisp
 description: >-
   Stamp the given version into every version manifest, build Wisp with
-  Wails, package bin/ as wisp-<version>-<target>.tar.gz, and upload it
-  as a release-<target> artifact for the shared publish workflow.
-  The caller must check out the repository first.
+  Wails, package the channel's release assets, and upload them as a
+  release-<target> artifact for the shared publish workflow. Stable
+  builds produce the release-contract §8 desktop matrix; unstable builds
+  produce raw .tar.gz archives. The caller must check out the repository
+  first.
 
 inputs:
   version:
@@ -12,10 +14,26 @@ inputs:
   target:
     description: Asset target suffix, e.g. linux-x86_64
     required: true
+  channel:
+    description: Release channel (stable or unstable)
+    required: true
 
 runs:
   using: composite
   steps:
+    - name: Validate channel
+      shell: bash
+      env:
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        case "$CHANNEL" in
+          stable|unstable) ;;
+          *)
+            echo "::error::unknown release channel '$CHANNEL'"
+            exit 1
+            ;;
+        esac
+
     - name: Stamp version into manifests
       shell: bash
       env:
@@ -68,6 +86,13 @@ runs:
         sudo apt-get update -qq
         sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
 
+    - name: Install NSIS
+      if: inputs.channel == 'stable' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        choco install nsis -y --no-progress
+        echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+
     - name: Install Wails CLI
       shell: bash
       run: |
@@ -98,22 +123,43 @@ runs:
         fi
         wails3 build
 
-    - name: Package asset
-      id: package
+    - name: Package release assets
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         TARGET: ${{ inputs.target }}
+        CHANNEL: ${{ inputs.channel }}
       run: |
-        v="${VERSION#v}"
-        asset="wisp-${v}-${TARGET}.tar.gz"
-        tar -czf "$asset" -C bin .
-        echo "asset=$asset" >> "$GITHUB_OUTPUT"
-        ls -lh "$asset"
+        set -euo pipefail
+        version="${VERSION#v}"
+        mkdir -p dist
+        if [ "$CHANNEL" = "stable" ]; then
+          case "$TARGET" in
+            linux-x86_64|linux-arm64)
+              scripts/package-linux.sh "$VERSION" "$TARGET" dist
+              ;;
+            windows-amd64)
+              wails3 task windows:package INSTALL_SCOPE=user
+              cp bin/wisp-amd64-installer.exe "dist/wisp-${version}-${TARGET}.exe"
+              ;;
+            macos-arm64)
+              wails3 task darwin:create:app:bundle
+              wails3 task darwin:create:dmg
+              cp bin/wisp.dmg "dist/wisp-${version}-${TARGET}.dmg"
+              ;;
+            *)
+              echo "::error::unknown release target '$TARGET'"
+              exit 1
+              ;;
+          esac
+        else
+          tar -czf "dist/wisp-${version}-${TARGET}.tar.gz" -C bin .
+        fi
+        ls -lh dist
 
     - name: Upload artifact
       uses: actions/upload-artifact@v7
       with:
         name: release-${{ inputs.target }}
-        path: ${{ steps.package.outputs.asset }}
+        path: dist/*
         if-no-files-found: error

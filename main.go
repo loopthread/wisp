@@ -310,6 +310,7 @@ func main() {
 	})
 
 	service.setUpdater(app.Updater)
+	service.OnQuit = app.Quit
 	provider := update.NewManifestProvider(update.Repository, service.updateChannel)
 	provider.ForceCheck = service.forceNextUpdateCheck
 	provider.ConsumeForce = service.consumeUpdateForce

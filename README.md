@@ -16,23 +16,30 @@ no cloud. You need a Hue Bridge on the same network as this computer.
 
 ## Install
 
-Download the archive for your platform from the
-[releases page](https://github.com/loopthread/wisp/releases), extract it,
-and run the program inside (`./wisp` on Linux/macOS, `wisp.exe` on
-Windows):
+Download the installer or archive for your platform from the
+[releases page](https://github.com/loopthread/wisp/releases):
 
 | Platform | Download |
 |---|---|
-| Linux (x86_64) | `wisp-<version>-linux-x86_64.tar.gz` |
-| Windows (x86_64) | `wisp-<version>-windows-amd64.tar.gz` |
-| macOS (Apple silicon) | `wisp-<version>-macos-arm64.tar.gz` |
+| Windows (x86_64) | `wisp-<version>-windows-amd64.exe` (installer) |
+| macOS (Apple silicon) | `wisp-<version>-macos-arm64.dmg` |
+| Linux (x86_64) | `wisp-<version>-linux-x86_64.AppImage` or `wisp-<version>-linux-x86_64.tar.gz` |
+| Linux (arm64) | `wisp-<version>-linux-arm64.AppImage` or `wisp-<version>-linux-arm64.tar.gz` |
+
+Run the Windows installer or open the macOS disk image and drag Wisp into
+Applications. On Linux, make the AppImage executable and run it, or extract
+the `.tar.gz` archive and run `./wisp` inside.
 
 Notes:
 
-- There is no macOS build for Intel machines.
-- On Linux, Wisp needs the GTK 4 and WebKitGTK 6.0 runtime libraries.
-- Releases are plain archives, not signed installers, so your operating
-  system may warn the first time you run Wisp.
+- There are no macOS builds for Intel machines and no Windows builds for
+  arm64.
+- On Linux, the AppImage bundles its dependencies; the binary archive
+  needs the GTK 4 and WebKitGTK 6.0 runtime libraries.
+- Releases are unsigned, so your operating system may warn the first time
+  you run Wisp.
+- Unstable builds are plain `.tar.gz` archives for Linux x86_64, Windows
+  x86_64, and macOS Apple silicon.
 
 ## Getting started
 
@@ -67,7 +74,9 @@ The window's **Preferences** section has:
 - **Update channel** — *Stable* follows tagged releases; *Unstable*
   follows the latest build from the main branch. Wisp checks for updates
   when it starts and verifies downloads before installing them. When an
-  update is ready, choose **Restart to finish**.
+  update is ready, choose **Finish update** (on Windows and macOS this
+  opens the downloaded installer or disk image; on Linux Wisp restarts
+  into the new build).
 - The **log file path**, for troubleshooting.
 
 Settings and the log file (`wisp.log`) live in a `wisp` folder inside your

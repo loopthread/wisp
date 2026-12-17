@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -37,6 +39,32 @@ type ManifestProvider struct {
 	ForceCheck func() bool
 	// ConsumeForce clears the switch after Check has reached a decision.
 	ConsumeForce func()
+	// AppImage reports whether the running Linux executable is inside an
+	// AppImage mount. Nil checks the APPIMAGE/APPDIR variables set by the
+	// AppImage runtime.
+	AppImage func() bool
+}
+
+// runningFromAppImage mirrors the Wails updater's detection: $APPIMAGE points
+// at the AppImage file and $APPDIR is its mount, so the executable must live
+// under that mount.
+func runningFromAppImage() bool {
+	img, mount := os.Getenv("APPIMAGE"), os.Getenv("APPDIR")
+	if img == "" || mount == "" {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(filepath.Clean(exe), filepath.Clean(mount)+string(os.PathSeparator))
+}
+
+func (p *ManifestProvider) runningAppImage() bool {
+	if p.AppImage != nil {
+		return p.AppImage()
+	}
+	return runningFromAppImage()
 }
 
 // NewManifestProvider returns a provider for repo. channel is consulted on
@@ -150,11 +178,10 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 		}
 	}
 
-	target, ok := Target(req.Platform, req.Arch)
+	name, ok := AssetNameFor(manifest.Version, p.channel(), req.Platform, req.Arch, p.runningAppImage())
 	if !ok {
-		return nil, fmt.Errorf("no update target for %s/%s", req.Platform, req.Arch)
+		return nil, fmt.Errorf("no update target for %s/%s on channel %s", req.Platform, req.Arch, p.channel())
 	}
-	name := AssetName(manifest.Version, target)
 	asset, ok := manifest.AssetByName(name)
 	if !ok {
 		return nil, fmt.Errorf("manifest %s has no asset %s", manifest.Version, name)
@@ -180,7 +207,7 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 		PublishedAt: manifest.PublishedAt,
 		Artifact: updater.Artifact{
 			Filename: name,
-			Filetype: "tar.gz",
+			Filetype: artifactFiletype(name),
 			Size:     asset.Size,
 			Platform: req.Platform,
 			Arch:     req.Arch,
@@ -191,6 +218,21 @@ func (p *ManifestProvider) Check(ctx context.Context, req updater.CheckRequest) 
 		},
 		Metadata: map[string]any{downloadURLKey: downloadURL},
 	}, nil
+}
+
+func artifactFiletype(name string) string {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz"):
+		return "tar.gz"
+	case strings.HasSuffix(lower, ".appimage"):
+		return "AppImage"
+	case strings.HasSuffix(lower, ".exe"):
+		return "exe"
+	case strings.HasSuffix(lower, ".dmg"):
+		return "dmg"
+	}
+	return ""
 }
 
 // Download streams the release artifact selected by Check.

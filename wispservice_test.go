@@ -231,6 +231,22 @@ func TestPairReportsBootstrapFailure(t *testing.T) {
 	}
 }
 
+func TestInstallerArtifact(t *testing.T) {
+	cases := map[string]bool{
+		"wisp-0.2.0-windows-amd64.exe":        true,
+		"wisp-0.2.0-macos-arm64.dmg":          true,
+		"wisp-0.2.0-windows-amd64.EXE":        true,
+		"wisp-0.2.0-linux-x86_64.tar.gz":      false,
+		"wisp-0.2.0-linux-x86_64.AppImage":    false,
+		"wisp-0.2.0-unstable.20261209.tar.gz": false,
+	}
+	for name, want := range cases {
+		if got := installerArtifact(name); got != want {
+			t.Errorf("installerArtifact(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestBuildUpdateStatusPrefersLiveState(t *testing.T) {
 	last := &UpdateStatusDTO{
 		State:     "available",
