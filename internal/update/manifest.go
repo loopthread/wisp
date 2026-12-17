@@ -70,6 +70,8 @@ func Target(platform, arch string) (string, bool) {
 	switch platform + "/" + arch {
 	case "linux/amd64":
 		return "linux-x86_64", true
+	case "linux/arm64":
+		return "linux-arm64", true
 	case "windows/amd64":
 		return "windows-amd64", true
 	case "darwin/arm64":
@@ -78,7 +80,49 @@ func Target(platform, arch string) (string, bool) {
 	return "", false
 }
 
-// AssetName is the contract asset name for a version and target.
-func AssetName(version, target string) string {
-	return fmt.Sprintf("wisp-%s-%s.tar.gz", strings.TrimPrefix(version, "v"), target)
+// AssetName is the exact release-contract filename for a channel and target.
+// Stable desktop targets use the contract §8 names; the unstable channel
+// keeps publishing raw .tar.gz archives.
+func AssetName(version, channel, target string) string {
+	v := strings.TrimPrefix(version, "v")
+	if channel == "unstable" {
+		return fmt.Sprintf("wisp-%s-%s.tar.gz", v, target)
+	}
+	switch target {
+	case "windows-amd64":
+		return fmt.Sprintf("wisp-%s-%s.exe", v, target)
+	case "macos-arm64":
+		return fmt.Sprintf("wisp-%s-%s.dmg", v, target)
+	default:
+		return fmt.Sprintf("wisp-%s-%s.tar.gz", v, target)
+	}
+}
+
+// LinuxAppImageName is the stable Linux AppImage filename for a version and
+// target.
+func LinuxAppImageName(version, target string) string {
+	return fmt.Sprintf("wisp-%s-%s.AppImage", strings.TrimPrefix(version, "v"), target)
+}
+
+// AssetNameFor returns the exact release-contract filename for a version,
+// channel and platform/arch. On stable Linux, appImage selects the AppImage
+// instead of the binary archive. It reports false for combinations the
+// channel does not publish (such as Linux arm64 on unstable).
+func AssetNameFor(version, channel, platform, arch string, appImage bool) (string, bool) {
+	target, ok := Target(platform, arch)
+	if !ok {
+		return "", false
+	}
+	if channel == "unstable" {
+		switch target {
+		case "linux-x86_64", "windows-amd64", "macos-arm64":
+			return AssetName(version, channel, target), true
+		default:
+			return "", false
+		}
+	}
+	if platform == "linux" && appImage {
+		return LinuxAppImageName(version, target), true
+	}
+	return AssetName(version, channel, target), true
 }

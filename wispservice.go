@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -151,11 +155,13 @@ type WispService struct {
 	pendingErr  string
 	OnPaired    func(host, bridgeID, fingerprint string) error
 	OnForgotten func()
+	OnQuit      func()
 
-	updateMu    sync.Mutex
-	updater     *updater.Updater
-	lastUpdate  *UpdateStatusDTO
-	updateForce atomic.Bool
+	updateMu       sync.Mutex
+	updater        *updater.Updater
+	lastUpdate     *UpdateStatusDTO
+	pendingRelease *updater.Release
+	updateForce    atomic.Bool
 }
 
 func NewWispService() *WispService { return &WispService{} }
@@ -651,6 +657,7 @@ func (s *WispService) SetUpdateChannel(channel string) ActionResultDTO {
 	s.updateForce.Store(true)
 	s.updateMu.Lock()
 	s.lastUpdate = nil
+	s.pendingRelease = nil
 	s.updateMu.Unlock()
 	return ActionResultDTO{Success: true}
 }
@@ -712,6 +719,7 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	release, err := u.Check(ctx)
+	var pending *updater.Release
 	switch {
 	case err != nil:
 		dto.State = string(u.State())
@@ -723,8 +731,10 @@ func (s *WispService) CheckForUpdate() UpdateStatusDTO {
 		dto.Available = true
 		dto.Version = release.Version
 		dto.Notes = release.Notes
+		pending = release
 	}
 	s.updateMu.Lock()
+	s.pendingRelease = pending
 	s.lastUpdate = &dto
 	s.updateMu.Unlock()
 	return dto
@@ -779,11 +789,54 @@ func (s *WispService) recordInstalledUpdate(u *updater.Updater) {
 	s.updateMu.Unlock()
 }
 
-// RestartForUpdate swaps in the staged update and restarts Wisp.
+func installerArtifact(filename string) bool {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".exe", ".dmg":
+		return true
+	}
+	return false
+}
+
+func launchInstaller(path string) error {
+	var cmd *exec.Cmd
+	switch goruntime.GOOS {
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", "", path)
+	case "darwin":
+		cmd = exec.Command("open", path)
+	default:
+		cmd = exec.Command("xdg-open", path)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// RestartForUpdate finishes the staged update. Linux and unstable builds
+// swap the staged payload in and restart Wisp; stable Windows installers and
+// macOS DMGs are opened so their installer flow can finish the update, then
+// Wisp quits.
 func (s *WispService) RestartForUpdate() ActionResultDTO {
 	u := s.getUpdater()
 	if u == nil {
 		return ActionResultDTO{Error: "the updater is not available"}
+	}
+	s.updateMu.Lock()
+	pending := s.pendingRelease
+	s.updateMu.Unlock()
+	if pending != nil && installerArtifact(pending.Artifact.Filename) {
+		path := u.DownloadedPath()
+		if path == "" {
+			return ActionResultDTO{Error: "the update installer is not available; download it again"}
+		}
+		if err := launchInstaller(path); err != nil {
+			return ActionResultDTO{Error: "could not open the update installer: " + err.Error()}
+		}
+		if s.OnQuit != nil {
+			s.OnQuit()
+		}
+		return ActionResultDTO{Success: true}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

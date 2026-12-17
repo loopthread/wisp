@@ -2,7 +2,7 @@ name: Release
 
 # Stable releases per the Loopthread release contract:
 # tag vX.Y.Z ->
-# build every target -> shared publish.yml (channel: stable).
+# build the section 8 desktop matrix -> shared publish.yml (channel: stable).
 # Merge the release-please PR first; a maintainer then pushes vX.Y.Z.
 
 on:
@@ -63,6 +63,8 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
           - os: windows-latest
             target: windows-amd64
           - os: macos-latest
@@ -75,6 +77,7 @@ jobs:
         with:
           version: ${{ github.ref_name }}
           target: ${{ matrix.target }}
+          channel: stable
 
   publish:
     needs: build

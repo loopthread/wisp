@@ -67,6 +67,7 @@ jobs:
         with:
           version: ${{ needs.version.outputs.version }}
           target: ${{ matrix.target }}
+          channel: unstable
 
   publish:
     needs: [version, build]

@@ -79,7 +79,10 @@ export function Pair(host: string, bridgeID: string): $CancellablePromise<$model
 }
 
 /**
- * RestartForUpdate swaps in the staged update and restarts Wisp.
+ * RestartForUpdate finishes the staged update. Linux and unstable builds
+ * swap the staged payload in and restart Wisp; stable Windows installers and
+ * macOS DMGs are opened so their installer flow can finish the update, then
+ * Wisp quits.
  */
 export function RestartForUpdate(): $CancellablePromise<$models.ActionResultDTO> {
     return $Call.ByID(192466865);

@@ -93,7 +93,8 @@ busy port with no Wisp health response continues without the lock.
 `icons/icon.svg` is the canonical icon and `build/appicon.svg` an identical
 copy — keep them in sync; `build/appicon.png`/`appicon.icon` feed
 `wails3 task common:generate:icons`, so regenerate rather than hand-editing
-bitmaps.
+bitmaps. `scripts/package-linux.sh` turns the built Linux binary into the
+stable §8 AppImage + `.tar.gz` pair.
 
 ## Release automation (canonical)
 
@@ -128,8 +129,19 @@ Non-negotiables (short form; contract wins):
 - Every release ships `manifest.json` from the shared `publish.yml`.
   Updaters must read the manifest only — never parse tags/titles — select
   assets by exact contract name, and verify sha256 + size before installing.
-- Assets: `wisp-<version>-<target>.tar.gz` (`linux-x86_64`,
-  `windows-amd64`, `macos-arm64`), uploaded as `release-<target>` artifacts.
+- Stable desktop assets are exactly the release-contract §8 matrix, uploaded
+  as `release-<target>` artifacts:
+  `wisp-<version>-windows-amd64.exe` (NSIS installer),
+  `wisp-<version>-macos-arm64.dmg`,
+  `wisp-<version>-linux-x86_64.AppImage` + `.tar.gz`, and
+  `wisp-<version>-linux-arm64.AppImage` + `.tar.gz`. Unstable stays as-is:
+  raw `wisp-<version>-<target>.tar.gz` archives for `linux-x86_64`,
+  `windows-amd64`, and `macos-arm64`. `build-wisp` takes a `channel` input;
+  `scripts/package-linux.sh` builds the stable Linux pair.
+- The updater selects exact contract asset names per channel and platform.
+  Stable Linux prefers the AppImage when running from one and the `.tar.gz`
+  otherwise; stable Windows/macOS stage and launch the `.exe`/`.dmg`
+  installer; unstable keeps raw `.tar.gz` self-replacement.
 - The tag must match every version manifest (below); the stable workflow's
   `validate` job refuses to build otherwise.
 - Never hand-bump versions, edit `CHANGELOG.md`, or push release tags —
@@ -155,7 +167,7 @@ already required the tag to match all four.
 
 ### Documented exceptions to the contract
 
-1. **Desktop tarballs only.** No Docker image or mobile build is published
+1. **No Docker or mobile builds.** Only desktop releases are published
    (contract `§2` Docker and `§7` mobile version codes are N/A; the
    server/docker Taskfile tasks are unused Wails scaffolding).
 
@@ -165,8 +177,11 @@ already required the tag to match all four.
       frontend/bindings` clean) if services changed; `pnpm build` in
       `frontend/` if frontend code changed.
 - [ ] If release wiring changed: version manifests agree with the tag, stable
-      is plain SemVer with no prerelease id, unstable is the single moving
-      `unstable` tag (not `latest`), and `manifest.json`/asset naming hold.
+      is plain SemVer with no prerelease id and ships the §8 desktop matrix
+      (Windows NSIS installer, macOS `.dmg`, Linux AppImage + `.tar.gz` for
+      x86_64 and arm64), unstable is the single moving `unstable` tag (not
+      `latest`) with raw `.tar.gz` archives, and `manifest.json`/asset naming
+      hold.
 - [ ] KDE/Linux manual smoke: tray
       icon/menu (right-click), click-to-toggle window, hide-on-close, quit
       from tray, disconnect flicker + reconnect convergence, and
