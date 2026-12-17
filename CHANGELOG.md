@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/loopthread/wisp/compare/v0.1.1...v0.1.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **release:** publish stable desktop contract artifacts ([#38](https://github.com/loopthread/wisp/issues/38)) ([f29815a](https://github.com/loopthread/wisp/commit/f29815ab56fe57ab12d22d39b762fad563962cca))
+* **ui:** polish layout, switches, sliders, and scrollbars ([#39](https://github.com/loopthread/wisp/issues/39)) ([49855fa](https://github.com/loopthread/wisp/commit/49855fa6340f89c319cec5248f5aa0d35ff13392))
+
 ## [0.1.1](https://github.com/loopthread/wisp/compare/v0.1.0...v0.1.1) (2026-12-12)
 
 
